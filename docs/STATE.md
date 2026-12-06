@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-06 09:10 UTC (clinic-fix-001)
+Cập nhật: 2026-12-06 10:45 UTC (refraction-002a)
 
 ## Đã xong
 
@@ -123,10 +123,39 @@ Cập nhật: 2026-12-06 09:10 UTC (clinic-fix-001)
     medicineId, trẻ thiếu/đủ cân nặng) pass trên Emulator (JRE Temurin 21 ở
     `/tmp/opencode`, cổng 18080 tạm).
 
+- **refraction-002a (2026-12-06):** cứu working tree dở + khép phạm vi token/prism/pdNear.
+  - **Token QR:** `TOKEN_BYTES` 24 → **32 byte (256-bit, base64url 43 ký tự)**.
+    `createShareToken` chỉ tái sử dụng + cập nhật `expiresAt` + refresh payload
+    trên **cùng tokenId** khi token đồng thời `revoked == false` VÀ
+    `expiresAt.toMillis() > Date.now()`; token hết hạn/bị thu hồi **luôn sinh
+    tokenId mới** (hết bug gia hạn token cũ). Doc token lưu truy vết
+    `ttlDays/updatedAt/updatedBy/extendedAt/extendedBy/revokedAt/revokedBy`.
+    Rules `share_tokens` ép `expiresAt <= request.time + 90 ngày` ở cả create
+    và update.
+  - **Lăng kính (prism):** `FinalRefraction.prism?: {od,os}` với
+    `PrismSpec={power, base BI/BO/BU/BD}`; power 0.25–20 Δ bước 0.25, cảnh báo
+    mềm > 10 Δ, bắt buộc đủ cặp, bỏ trống cả hai = `null`; độc lập SPH/CYL.
+    UI khối thu gọn “+ Thêm lăng kính”, chỉ nhóm kính gọng; in A4 chỉ in hàng
+    Lăng kính khi có dữ liệu.
+  - **PD gần trên Old Rx:** `OldRefraction.pdNear?: number|null`; tách
+    `PD_FAR 40–80` và `PD_NEAR 38–78` mm (bước 0.5), chặn
+    `pdNear > pdFar` (cả finalRx và oldRx); `formFromOldFinalRx` map
+    `oldPdNear` từ `finalRx.pdNear`.
+  - **ONLINE-ONLY:** gỡ nhánh in offline không QR (“Chưa có mạng để kích hoạt
+    QR”) khỏi printEngine; nút Lưu khúc xạ / In / Tạo token đều disable và báo
+    lỗi khi mất mạng; không còn pendingWrites trong code khúc xạ.
+  - Tree còn kèm phần **002b đã đúng sẵn**: đồng bộ BCVA từ Final Rx + khối
+    “Link & Mã QR tra cứu” độc lập (7/30/90 ngày, copy clipboard) và
+    `getActiveShareToken`/`createShareLinkForEncounter`; giữ nguyên cho 002b
+    hoàn thiện.
+  - Test: **69 unit** (59 cũ + 10 prism/pdNear) và **54 Rules** (52 cũ + 2 trần
+    90 ngày create/update) pass trên Emulator (JRE Temurin 21 ở
+    `/tmp/opencode/jdk-21.0.13.1+2-jre`, cổng 18080 tạm vì 8080 bận).
+
 ## Chưa xong
 
 - Dell5468 không có Java hệ thống; Rules test chạy được bằng JRE Temurin 21
-  portable ở `/tmp/opencode` (52/52 pass sau clinic-fix-001). Vẫn cần CI xác
+  portable ở `/tmp/opencode` (54/54 pass sau refraction-002a). Vẫn cần CI xác
   nhận lại và nên cài Java cố định trên máy.
 - Cổng tra cứu `/#/lookup?t=` vẫn là placeholder: task refraction-001 mới tạo
   token + QR, chưa đọc payload/khôi phục bệnh án.
@@ -163,10 +192,10 @@ Cập nhật: 2026-12-06 09:10 UTC (clinic-fix-001)
 - Ghi chú triển khai: Rules `prescriptions` chỉ cho role `owner|doctor`; nếu
   sau này thêm nhân viên tiếp đón thuần `staff` thì cần chốt role riêng trước
   khi mở quyền ghi đơn.
-- refraction-001: khi in lại đơn kính, repository **cập nhật token đang hoạt
-  động** của lượt khám (giữ nguyên tokenId) thay vì tạo token mới. Nếu muốn mỗi
-  lần in là một QR mới + thu hồi QR cũ thì cần chốt lại. `history` trong payload
-  hiện lấy từ `refractions` (diagnoses để rỗng) — cổng tra cứu task sau có thể
-  đổi sang đọc `encounters` nếu cần chẩn đoán.
+- refraction-002a (đã chốt, không còn câu hỏi): chỉ gia hạn token khi còn hạn
+  (`revoked == false` && `expiresAt > now`) trên cùng tokenId; hết hạn/bị thu
+  hồi thì sinh tokenId mới. `history` trong payload hiện lấy từ `refractions`
+  (diagnoses để rỗng) — cổng tra cứu task sau có thể đổi sang đọc `encounters`
+  nếu cần chẩn đoán.
 - `VITE_PUBLIC_ORIGIN` (tùy chọn) quyết định domain trong QR; mặc định
   `https://pk.matcauvong.com`. Cần điền domain thật trước khi deploy.

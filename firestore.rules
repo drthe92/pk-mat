@@ -430,9 +430,14 @@ service cloud.firestore {
         && request.resource.data.revoked == false
         && request.resource.data.expiresAt is timestamp
         && request.resource.data.expiresAt > request.time
+        && request.resource.data.expiresAt
+            <= request.time + duration.value(90, 'd')
         && validSharePayload(request.resource.data.payload);
 
       allow update: if isStaff()
+        && request.resource.data.expiresAt is timestamp
+        && request.resource.data.expiresAt
+            <= request.time + duration.value(90, 'd')
         && validSharePayload(request.resource.data.payload);
       allow delete: if false; // token hết hạn dọn bằng Admin SDK trên dell5468
     }

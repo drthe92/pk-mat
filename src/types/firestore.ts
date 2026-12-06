@@ -283,7 +283,10 @@ export interface OldRefraction {
   os: RefractionEye
   addOd: number | null
   addOs: number | null
+  /** PD xa (mm). */
   pd: number | null
+  /** PD gần (mm); luôn ≤ pd. */
+  pdNear?: number | null
 }
 
 export interface ObjectiveRefraction {
@@ -301,6 +304,19 @@ export interface ContactLensSpec {
   wearSchedule: string
 }
 
+export type PrismBase = 'BI' | 'BO' | 'BU' | 'BD'
+
+/** Lăng kính: công suất Δ và gốc; KHÔNG cộng dồn vào SPH/CYL. */
+export interface PrismSpec {
+  power: number
+  base: PrismBase
+}
+
+export interface PrismPair {
+  od: PrismSpec | null
+  os: PrismSpec | null
+}
+
 export interface FinalRefraction {
   od: RefractionEye
   os: RefractionEye
@@ -310,6 +326,8 @@ export interface FinalRefraction {
   pdNear: number | null
   vaOd: string
   vaOs: string
+  /** Tùy chọn; bỏ trống cả hai mắt = null. Chỉ dùng cho nhóm kính gọng. */
+  prism?: PrismPair | null
 }
 
 /** 8 giá trị chuẩn — plan-neon-gap §7(f2). */
@@ -428,7 +446,7 @@ export interface ShareTokenPayload {
   history: ShareTokenHistoryItem[]
 }
 
-/** Document `share_tokens/{tokenId}`; tokenId >= 32 ký tự base64url. */
+/** Document `share_tokens/{tokenId}`; tokenId >= 32 ký tự base64url (256-bit). */
 export interface ShareToken {
   patientId: string
   encounterId: string
@@ -437,4 +455,12 @@ export interface ShareToken {
   createdAt: Timestamp
   createdBy: string
   payload: ShareTokenPayload
+  /** Truy vết tạo/gia hạn/thu hồi (7 | 30 | 90 ngày). */
+  ttlDays?: 7 | 30 | 90
+  updatedAt?: Timestamp
+  updatedBy?: string
+  extendedAt?: Timestamp | null
+  extendedBy?: string | null
+  revokedAt?: Timestamp | null
+  revokedBy?: string | null
 }

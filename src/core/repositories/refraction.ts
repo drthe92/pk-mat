@@ -7,7 +7,7 @@
  *   xạ và bác sĩ không đè nhau (design-neon §7).
  * - Optimistic locking mềm: `version` +1 mỗi lần lưu; lệch báo "Hồ sơ vừa được
  *   sửa, tải bản mới". ONLINE-ONLY: mất mạng là dừng, không xếp hàng ghi.
- * - QR dùng capability link `share_tokens/{tokenId}`; token 192-bit base64url,
+ * - QR dùng capability link `share_tokens/{tokenId}`; token 256-bit base64url,
  *   mặc định 30 ngày, đơn kính in có thể chọn 90 ngày.
  * - Token chỉ chứa URL `.../#/lookup?t=<tokenId>` — không có PII trong URL.
  */
@@ -27,7 +27,12 @@ import {
   where,
 } from 'firebase/firestore'
 import { getFirebaseClient } from '../firebaseClient'
-import { ClinicError, VERSION_CONFLICT_MESSAGE } from './clinic'
+import {
+  ClinicError,
+  getPrescription,
+  VERSION_CONFLICT_MESSAGE,
+  type EncounterWithId,
+} from './clinic'
 import type {
   ClinicInfo,
   ContactLensSpec,
@@ -48,8 +53,12 @@ export type ShareTokenWithId = WithId<ShareToken>
 
 export const DEFAULT_TOKEN_DAYS = 30
 export const MAX_TOKEN_DAYS = 90
+export const TOKEN_TTL_OPTIONS = [7, 30, 90] as const
+export type TokenTtlDays = (typeof TOKEN_TTL_OPTIONS)[number]
 const MAX_HISTORY = 20
-const TOKEN_BYTES = 24
+/** 32 byte = 256 bit → base64url 43 ký tự. */
+const TOKEN_BYTES = 32
+const ACTIVE_TOKEN_SCAN = 20
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -279,8 +288,8 @@ export async function saveRefraction(
 /* ------------------------------------------------------------------ */
 
 /**
- * Sinh tokenId 192-bit bằng `crypto.getRandomValues`, mã hóa base64url.
- * 24 byte → 32 ký tự, khớp Rules `^[A-Za-z0-9_-]{32,}$`.
+ * Sinh tokenId 256-bit bằng `crypto.getRandomValues`, mã hóa base64url.
+ * 32 byte → 43 ký tự, khớp Rules `^[A-Za-z0-9_-]{32,}$`.
  */
 export function generateTokenId(bytes = TOKEN_BYTES): string {
   const buffer = new Uint8Array(bytes)
@@ -296,18 +305,31 @@ export function generateTokenId(bytes = TOKEN_BYTES): string {
 export interface CreateShareTokenResult {
   tokenId: string
   expiresAt: Timestamp
-  /** true nếu cập nhật token đang hoạt động của lượt khám này. */
+  ttlDays: TokenTtlDays
+  /** true nếu cập nhật token còn hạn của lượt khám này. */
   reused: boolean
 }
 
-function clampDays(daysValid: number): number {
+/** Chỉ nhận 7/30/90 ngày; giá trị khác quy về mốc gần nhất. */
+function normalizeTtlDays(daysValid: number): TokenTtlDays {
   if (!Number.isFinite(daysValid)) return DEFAULT_TOKEN_DAYS
-  return Math.min(MAX_TOKEN_DAYS, Math.max(1, Math.round(daysValid)))
+  const days = Math.round(daysValid)
+  if (days <= 7) return 7
+  if (days <= 30) return 30
+  return MAX_TOKEN_DAYS
+}
+
+function isTokenStillValid(data: ShareToken | Record<string, unknown>): boolean {
+  const expiresAt = (data as { expiresAt?: unknown }).expiresAt
+  return (
+    expiresAt instanceof Timestamp && expiresAt.toMillis() > Date.now()
+  )
 }
 
 /**
- * Tạo mới hoặc cập nhật token đang hoạt động của lượt khám.
- * `daysValid`: 30 mặc định, 90 khi in đơn kính (tối đa 90).
+ * Tạo mới hoặc cập nhật token CÒN HẠN của lượt khám.
+ * Token đã hết hạn hoặc bị thu hồi KHÔNG bao giờ được gia hạn lại: luôn sinh
+ * tokenId 256-bit mới. `daysValid`: 7/30/90 (mặc định 30).
  */
 export async function createShareToken(
   encounterId: string,
@@ -317,9 +339,9 @@ export async function createShareToken(
 ): Promise<CreateShareTokenResult> {
   const user = currentUser()
   const { db } = getFirebaseClient()
-  const days = clampDays(daysValid)
+  const ttlDays = normalizeTtlDays(daysValid)
   const expiresAt = Timestamp.fromMillis(
-    Date.now() + days * 24 * 60 * 60 * 1000,
+    Date.now() + ttlDays * 24 * 60 * 60 * 1000,
   )
 
   let existingId: string | null = null
@@ -329,10 +351,14 @@ export async function createShareToken(
         collection(db, 'share_tokens'),
         where('encounterId', '==', encounterId),
         where('revoked', '==', false),
-        limit(1),
+        limit(ACTIVE_TOKEN_SCAN),
       ),
     )
-    existingId = snapshot.docs[0]?.id ?? null
+    // Lọc hạn ở client: token hết hạn (dù chưa thu hồi) phải bị bỏ qua.
+    existingId =
+      snapshot.docs.find((item) =>
+        isTokenStillValid(item.data() as ShareToken),
+      )?.id ?? null
   } catch (error) {
     throw mapFirestoreError(error)
   }
@@ -345,8 +371,13 @@ export async function createShareToken(
         expiresAt,
         revoked: false,
         payload,
+        ttlDays,
+        updatedAt: serverTimestamp(),
+        updatedBy: user.uid,
+        extendedAt: serverTimestamp(),
+        extendedBy: user.uid,
       })
-      return { tokenId: existingId, expiresAt, reused: true }
+      return { tokenId: existingId, expiresAt, ttlDays, reused: true }
     } catch (error) {
       throw mapFirestoreError(error)
     }
@@ -362,18 +393,101 @@ export async function createShareToken(
       createdAt: serverTimestamp(),
       createdBy: user.uid,
       payload,
+      ttlDays,
+      updatedAt: serverTimestamp(),
+      updatedBy: user.uid,
+      extendedAt: null,
+      extendedBy: null,
+      revokedAt: null,
+      revokedBy: null,
     })
   } catch (error) {
     throw mapFirestoreError(error)
   }
-  return { tokenId, expiresAt, reused: false }
+  return { tokenId, expiresAt, ttlDays, reused: false }
+}
+
+/** Token còn hạn của lượt khám (null nếu chưa có/hết hạn/đã thu hồi). */
+export async function getActiveShareToken(
+  encounterId: string,
+): Promise<ShareTokenWithId | null> {
+  const { db } = getFirebaseClient()
+  try {
+    const snapshot = await getDocs(
+      query(
+        collection(db, 'share_tokens'),
+        where('encounterId', '==', encounterId),
+        where('revoked', '==', false),
+        limit(ACTIVE_TOKEN_SCAN),
+      ),
+    )
+    const docItem = snapshot.docs.find((item) =>
+      isTokenStillValid(item.data() as ShareToken),
+    )
+    return docItem
+      ? { ...(docItem.data() as ShareToken), id: docItem.id }
+      : null
+  } catch (error) {
+    throw mapFirestoreError(error)
+  }
+}
+
+/**
+ * Tạo/gia hạn token từ dữ liệu đã lưu (dùng ở Dashboard, không cần mở form).
+ * Trả tokenId để UI tự ghép URL `.../#/lookup?t=<tokenId>`.
+ */
+export async function createShareLinkForEncounter(
+  encounter: EncounterWithId,
+  daysValid: number = DEFAULT_TOKEN_DAYS,
+): Promise<CreateShareTokenResult> {
+  const [refraction, prescription, history] = await Promise.all([
+    getRefraction(encounter.id).catch(() => null),
+    getPrescription(encounter.id).catch(() => null),
+    listRxHistory(encounter.patientId, encounter.visitDate, MAX_HISTORY).catch(
+      () => [],
+    ),
+  ])
+  const snapshot = encounter.patientSnapshot
+  const payload: ShareTokenPayload = {
+    patient: {
+      patientCode: snapshot.patientCode,
+      fullName: snapshot.fullName,
+      dob: snapshot.dob,
+      gender: snapshot.gender,
+    },
+    encounter: {
+      encounterCode: encounter.encounterCode,
+      visitDate: encounter.visitDate,
+      chiefComplaint: encounter.chiefComplaint,
+      diagnoses: (encounter.diagnoses ?? []).filter(
+        (item) => item.name.trim() !== '',
+      ),
+      finalRx: refraction?.finalRx ?? null,
+      prescriptionItems: prescription?.items ?? [],
+      treatmentPlan: encounter.treatmentPlan,
+    },
+    history,
+  }
+  return createShareToken(
+    encounter.id,
+    encounter.patientId,
+    payload,
+    daysValid,
+  )
 }
 
 /** Thu hồi token — link chết tức thì (Rules đọc `revoked == false`). */
 export async function revokeToken(tokenId: string): Promise<void> {
+  const user = currentUser()
   const { db } = getFirebaseClient()
   try {
-    await updateDoc(doc(db, 'share_tokens', tokenId), { revoked: true })
+    await updateDoc(doc(db, 'share_tokens', tokenId), {
+      revoked: true,
+      revokedAt: serverTimestamp(),
+      revokedBy: user.uid,
+      updatedAt: serverTimestamp(),
+      updatedBy: user.uid,
+    })
   } catch (error) {
     throw mapFirestoreError(error)
   }

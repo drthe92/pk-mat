@@ -6,6 +6,7 @@ import {
   createPatient,
   createShareToken,
   findPatientsByPhone,
+  getActiveShareToken,
   getClinicInfo,
   getEncounter,
   getOldRx,
@@ -32,6 +33,9 @@ import {
   lensFieldVisibility,
   normalizePhone,
   normalizeSearchName,
+  PRISM_BASES,
+  PRISM_MIN,
+  PRISM_WARN,
   removePrescriptionLine,
   validateEncounterVitals,
   validatePatientDraft,
@@ -41,7 +45,8 @@ import {
   type PatientDraftErrors,
   type RefractionValidationInput,
 } from '../core/validators'
-import { printGlassesRx } from '../core/printEngine'
+import { printGlassesRx, buildLookupUrl } from '../core/printEngine'
+import { currentUserIsStaff } from '../core/auth/staffClaim'
 import type {
   ContactLensSpec,
   Diagnosis,
@@ -58,6 +63,9 @@ import type {
   OldRefraction,
   PrescriptionItem,
   PrescriptionRoute,
+  PrismBase,
+  PrismPair,
+  PrismSpec,
   Refraction,
   RefractionEye,
   ShareTokenPayload,
@@ -161,6 +169,7 @@ interface RefractionForm {
   oldAddOd: string
   oldAddOs: string
   oldPd: string
+  oldPdNear: string
   objMethod: ObjectiveRefraction['method'] | ''
   objOd: EyeForm
   objOs: EyeForm
@@ -172,6 +181,10 @@ interface RefractionForm {
   finalPdNear: string
   finalVaOd: string
   finalVaOs: string
+  prismOdPower: string
+  prismOdBase: PrismBase | ''
+  prismOsPower: string
+  prismOsBase: PrismBase | ''
   lensType: LensType
   lensTypeNote: string
   instructions: string
@@ -194,6 +207,7 @@ function emptyRefractionForm(): RefractionForm {
     oldAddOd: '',
     oldAddOs: '',
     oldPd: '',
+    oldPdNear: '',
     objMethod: '',
     objOd: emptyEyeForm(),
     objOs: emptyEyeForm(),
@@ -205,6 +219,10 @@ function emptyRefractionForm(): RefractionForm {
     finalPdNear: '',
     finalVaOd: '',
     finalVaOs: '',
+    prismOdPower: '',
+    prismOdBase: '',
+    prismOsPower: '',
+    prismOsBase: '',
     lensType: 'SV_Glasses',
     lensTypeNote: '',
     instructions: '',
@@ -253,6 +271,7 @@ function refractionFormFromRecord(rx: Refraction): RefractionForm {
     oldAddOd: numberToInput(rx.oldRx?.addOd),
     oldAddOs: numberToInput(rx.oldRx?.addOs),
     oldPd: numberToInput(rx.oldRx?.pd),
+    oldPdNear: numberToInput(rx.oldRx?.pdNear),
     objMethod: rx.objective?.method ?? '',
     objOd: eyeToForm(rx.objective?.od),
     objOs: eyeToForm(rx.objective?.os),
@@ -264,6 +283,10 @@ function refractionFormFromRecord(rx: Refraction): RefractionForm {
     finalPdNear: numberToInput(rx.finalRx?.pdNear),
     finalVaOd: rx.finalRx?.vaOd ?? '',
     finalVaOs: rx.finalRx?.vaOs ?? '',
+    prismOdPower: numberToInput(rx.finalRx?.prism?.od?.power),
+    prismOdBase: rx.finalRx?.prism?.od?.base ?? '',
+    prismOsPower: numberToInput(rx.finalRx?.prism?.os?.power),
+    prismOsBase: rx.finalRx?.prism?.os?.base ?? '',
     lensType: rx.lensType ?? 'SV_Glasses',
     lensTypeNote: rx.lensTypeNote ?? '',
     instructions: rx.instructions ?? '',
@@ -284,6 +307,7 @@ function formFromOldFinalRx(finalRx: FinalRefraction, old: RefractionForm) {
     oldAddOd: numberToInput(finalRx.addOd),
     oldAddOs: numberToInput(finalRx.addOs),
     oldPd: numberToInput(finalRx.pdFar),
+    oldPdNear: numberToInput(finalRx.pdNear),
   }
 }
 
@@ -324,6 +348,42 @@ function contactLensFromForm(form: RefractionForm): ContactLensSpec | null {
   return hasData ? spec : null
 }
 
+function prismEyeFromForm(
+  power: string,
+  base: PrismBase | '',
+): PrismSpec | null {
+  const parsed = parseNumberInput(power)
+  if (parsed === null || base === '') return null
+  return { power: parsed, base }
+}
+
+function prismFromForm(form: RefractionForm): PrismPair | null {
+  if (!lensFieldVisibility(form.lensType).prism) return null
+  const od = prismEyeFromForm(form.prismOdPower, form.prismOdBase)
+  const os = prismEyeFromForm(form.prismOsPower, form.prismOsBase)
+  if (od === null && os === null) return null
+  return { od, os }
+}
+
+function eyeFormHasData(eye: EyeForm): boolean {
+  return eye.sph.trim() !== '' || eye.cyl.trim() !== '' || eye.axis.trim() !== ''
+}
+
+function hasRefractionFormData(form: RefractionForm): boolean {
+  return (
+    eyeFormHasData(form.finalOd) ||
+    eyeFormHasData(form.finalOs) ||
+    form.finalAddOd.trim() !== '' ||
+    form.finalAddOs.trim() !== '' ||
+    form.finalPdFar.trim() !== '' ||
+    form.finalPdNear.trim() !== '' ||
+    form.finalVaOd.trim() !== '' ||
+    form.finalVaOs.trim() !== '' ||
+    form.prismOdPower.trim() !== '' ||
+    form.prismOsPower.trim() !== ''
+  )
+}
+
 function refractionSaveInputFromForm(
   form: RefractionForm,
   patientId: string,
@@ -335,6 +395,7 @@ function refractionSaveInputFromForm(
     addOd: parseNumberInput(form.oldAddOd),
     addOs: parseNumberInput(form.oldAddOs),
     pd: parseNumberInput(form.oldPd),
+    pdNear: parseNumberInput(form.oldPdNear),
   }
   const finalRx: FinalRefraction = {
     od: formToEye(form.finalOd),
@@ -345,6 +406,7 @@ function refractionSaveInputFromForm(
     pdNear: parseNumberInput(form.finalPdNear),
     vaOd: form.finalVaOd.trim(),
     vaOs: form.finalVaOs.trim(),
+    prism: prismFromForm(form),
   }
   return {
     patientId,
@@ -370,6 +432,7 @@ function refractionValidationInputFromForm(
       addOd: input.oldRx.addOd,
       addOs: input.oldRx.addOs,
       pd: input.oldRx.pd,
+      pdNear: parseNumberInput(form.oldPdNear),
     },
     objective: input.objective
       ? { od: input.objective.od, os: input.objective.os, method: input.objective.method }
@@ -383,6 +446,16 @@ function refractionValidationInputFromForm(
       pdNear: input.finalRx.pdNear,
       vaOd: input.finalRx.vaOd,
       vaOs: input.finalRx.vaOs,
+      prism: {
+        od: {
+          power: parseNumberInput(form.prismOdPower),
+          base: form.prismOdBase,
+        },
+        os: {
+          power: parseNumberInput(form.prismOsPower),
+          base: form.prismOsBase,
+        },
+      },
     },
     lensType: form.lensType,
     instructions: form.instructions,
@@ -1131,6 +1204,24 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     null,
   )
   const [printingRx, setPrintingRx] = useState(false)
+  const [prismOpen, setPrismOpen] = useState(false)
+  const [staffClaim, setStaffClaim] = useState(false)
+  const [tokenDays, setTokenDays] = useState<7 | 30 | 90>(30)
+  const [shareLink, setShareLink] = useState<string | null>(null)
+  const [shareExpiresAt, setShareExpiresAt] = useState<Date | null>(null)
+  const [shareMessage, setShareMessage] = useState<string | null>(null)
+  const [shareError, setShareError] = useState<string | null>(null)
+  const [sharing, setSharing] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    currentUserIsStaff().then((value) => {
+      if (!cancelled) setStaffClaim(value)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   useEffect(() => {
     function goOnline() {
@@ -1163,14 +1254,24 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         const foundPatient = await getPatient(found.patientId)
         if (!cancelled) setPatient(foundPatient)
 
-        const [savedRx, latestRx] = await Promise.all([
+        const [savedRx, latestRx, activeToken] = await Promise.all([
           getRefraction(encounterId).catch(() => null),
           getOldRx(found.patientId).catch(() => null),
+          getActiveShareToken(encounterId).catch(() => null),
         ])
         if (!cancelled) {
+          if (activeToken) {
+            setShareLink(buildLookupUrl(activeToken.id))
+            setShareExpiresAt(activeToken.expiresAt.toDate())
+          }
           if (savedRx) {
             setRefraction(refractionFormFromRecord(savedRx))
             setRefractionVersion(savedRx.version ?? 1)
+            setPrismOpen(
+              Boolean(
+                savedRx.finalRx?.prism?.od || savedRx.finalRx?.prism?.os,
+              ),
+            )
           } else {
             setRefractionVersion(0)
             if (latestRx?.finalRx) {
@@ -1606,6 +1707,63 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     return input
   }
 
+  async function syncBcvaFromFinalRx(input: RefractionSaveInput) {
+    if (!form || !encounter || !online) return
+    const va: VisualAcuity = {
+      ...form.va,
+      bcVaSource: { ...form.va.bcVaSource },
+    }
+    let changed = false
+    const pairs: Array<{
+      side: 'od' | 'os'
+      final: string
+    }> = [
+      { side: 'od', final: input.finalRx.vaOd.trim() },
+      { side: 'os', final: input.finalRx.vaOs.trim() },
+    ]
+    for (const { side, final } of pairs) {
+      if (final === '') continue
+      const bcKey = side === 'od' ? 'bcOd' : 'bcOs'
+      const current = va[bcKey].trim()
+      if (current === '' || va.bcVaSource[side] === 'finalRx') {
+        if (va[bcKey] !== final || va.bcVaSource[side] !== 'finalRx') {
+          va[bcKey] = final
+          va.bcVaSource[side] = 'finalRx'
+          changed = true
+        }
+      }
+    }
+    if (!changed) return
+    try {
+      const updated = await saveEncounter(encounter.id, { va }, version)
+      setEncounter(updated)
+      setVersion(updated.version)
+      setStatus(updated.status)
+      setForm((current) => (current ? { ...current, va } : current))
+    } catch {
+      setRefractionMessage(
+        'Đã lưu khúc xạ nhưng chưa đồng bộ được BCVA — bấm Đồng bộ dưới ô BCVA.',
+      )
+    }
+  }
+
+  function applyBcvaFromFinalRx(side: 'od' | 'os') {
+    const value =
+      side === 'od' ? refraction.finalVaOd.trim() : refraction.finalVaOs.trim()
+    if (value === '') return
+    setForm((current) => {
+      if (!current) return current
+      return {
+        ...current,
+        va: {
+          ...current.va,
+          [side === 'od' ? 'bcOd' : 'bcOs']: value,
+          bcVaSource: { ...current.va.bcVaSource, [side]: 'finalRx' },
+        },
+      }
+    })
+  }
+
   async function persistRefraction(): Promise<RefractionSaveInput | null> {
     if (!encounter) return null
     if (!online) {
@@ -1626,6 +1784,10 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         refractionVersion,
       )
       setRefractionVersion(saved.version)
+      setEncounter((current) =>
+        current ? { ...current, hasRefraction: true } : current,
+      )
+      await syncBcvaFromFinalRx(input)
       setRefractionSavedAt(
         `Đã lưu khúc xạ lúc ${formatClockTime(new Date())}`,
       )
@@ -1662,7 +1824,9 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     }
   }
 
-  function buildSharePayload(input: RefractionSaveInput): ShareTokenPayload | null {
+  function buildSharePayload(
+    finalRx: FinalRefraction | null,
+  ): ShareTokenPayload | null {
     if (!encounter) return null
     const snapshot = encounter.patientSnapshot
     const prescriptionItems: PrescriptionItem[] = rxRows
@@ -1694,7 +1858,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         diagnoses: (form?.diagnoses ?? encounter.diagnoses).filter(
           (item) => item.name.trim() !== '',
         ),
-        finalRx: input.finalRx,
+        finalRx,
         prescriptionItems,
         treatmentPlan: form?.treatmentPlan ?? encounter.treatmentPlan,
       },
@@ -1702,33 +1866,39 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     }
   }
 
-  async function handlePrintRx() {
-    if (!encounter) return
-    setRefractionError(null)
-    setRefractionMessage(null)
-    const input = await persistRefraction()
-    if (!input) return
-
-    let days = 30
-    if (typeof window !== 'undefined') {
-      const answer = window.prompt(
-        'Hiệu lực mã QR: chọn 30 hoặc 90 ngày',
-        '30',
-      )
-      if (answer === null) return
-      const parsed = Number(answer.trim())
-      if (parsed !== 30 && parsed !== 90) {
-        setRefractionError('Hiệu lực QR chỉ chọn 30 hoặc 90 ngày.')
-        return
-      }
-      days = parsed
-    }
-
-    setPrintingRx(true)
+  async function copyText(text: string): Promise<boolean> {
     try {
-      let tokenId: string | null = null
-      let expiresAt: Date | null = null
-      const payload = buildSharePayload(input)
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  async function handleCopyShareLink() {
+    if (!encounter) return
+    setShareError(null)
+    setShareMessage(null)
+    if (!online) {
+      setShareError('Cần kết nối mạng để tạo/gia hạn link QR.')
+      return
+    }
+    if (tokenDays === 90 && !hasRefractionData) {
+      setShareError('Gói 90 ngày chỉ dành cho lượt khám đã có đơn kính.')
+      return
+    }
+    setSharing(true)
+    try {
+      let finalRx: FinalRefraction | null = null
+      if (hasRefractionFormData(refraction)) {
+        const input = await persistRefraction()
+        if (!input) return
+        finalRx = input.finalRx
+      } else if (encounter.hasRefraction) {
+        const saved = await getRefraction(encounter.id).catch(() => null)
+        finalRx = saved?.finalRx ?? null
+      }
+      const payload = buildSharePayload(finalRx)
       if (!payload) return
       const history = await listRxHistory(
         encounter.patientId,
@@ -1739,12 +1909,59 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         encounter.id,
         encounter.patientId,
         { ...payload, history },
-        days,
+        tokenDays,
       )
-      tokenId = token.tokenId
-      expiresAt = token.expiresAt.toDate()
+      const url = buildLookupUrl(token.tokenId)
+      setShareLink(url)
+      setShareExpiresAt(token.expiresAt.toDate())
+      const copied = await copyText(url)
+      setShareMessage(
+        copied
+          ? `Đã tạo và copy link QR hiệu lực ${tokenDays} ngày (đến ${token.expiresAt
+              .toDate()
+              .toLocaleDateString('vi-VN')}).`
+          : `Đã tạo link QR hiệu lực ${tokenDays} ngày — copy thủ công bên dưới.`,
+      )
+    } catch (error) {
+      setShareError(errorMessage(error, 'Không tạo được link QR.'))
+    } finally {
+      setSharing(false)
+    }
+  }
+
+  async function handlePrintRx() {
+    if (!encounter) return
+    setRefractionError(null)
+    setRefractionMessage(null)
+    if (!online) {
+      setRefractionError('Cần kết nối mạng để tạo/gia hạn link QR và in đơn.')
+      return
+    }
+    const input = await persistRefraction()
+    if (!input) return
+
+    setPrintingRx(true)
+    try {
+      const payload = buildSharePayload(input.finalRx)
+      if (!payload) return
+      const history = await listRxHistory(
+        encounter.patientId,
+        encounter.visitDate,
+        20,
+      ).catch(() => [])
+      const token = await createShareToken(
+        encounter.id,
+        encounter.patientId,
+        { ...payload, history },
+        tokenDays,
+      )
+      const tokenId = token.tokenId
+      const expiresAt = token.expiresAt.toDate()
+      const url = buildLookupUrl(token.tokenId)
+      setShareLink(url)
+      setShareExpiresAt(expiresAt)
       setRefractionMessage(
-        `Đã tạo mã QR hiệu lực đến ${expiresAt.toLocaleDateString('vi-VN')}.`,
+        `Đã tạo mã QR hiệu lực ${tokenDays} ngày, đến ${expiresAt.toLocaleDateString('vi-VN')}.`,
       )
 
       const clinicInfo = await getClinicInfo().catch(() => null)
@@ -1761,7 +1978,6 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         instructions: input.instructions,
         tokenId,
         expiresAt,
-        offline: false,
       })
       if (!opened) {
         setRefractionError(
@@ -1897,6 +2113,18 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   const guardianMissing =
     isGuardianRequired(snapshot.dob) && guardian === null
   const rxVisibility = lensFieldVisibility(refraction.lensType)
+  const hasRefractionData =
+    encounter.hasRefraction || hasRefractionFormData(refraction)
+  const bcvaDiff = {
+    od:
+      form.va.bcVaSource.od === 'manual' &&
+      refraction.finalVaOd.trim() !== '' &&
+      form.va.bcOd.trim() !== refraction.finalVaOd.trim(),
+    os:
+      form.va.bcVaSource.os === 'manual' &&
+      refraction.finalVaOs.trim() !== '' &&
+      form.va.bcOs.trim() !== refraction.finalVaOs.trim(),
+  }
 
   return (
     <section className="space-y-5">
@@ -2083,6 +2311,20 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                           }
                           className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
                         />
+                        {row.od === 'bcOd' && bcvaDiff.od && (
+                          <div className="mt-1 flex flex-wrap items-center gap-1 text-xs text-amber-800">
+                            <span>
+                              Khác đơn kính cuối ({refraction.finalVaOd})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => applyBcvaFromFinalRx('od')}
+                              className="rounded border border-amber-300 bg-white px-1.5 py-0.5 font-medium hover:bg-amber-50"
+                            >
+                              Đồng bộ
+                            </button>
+                          </div>
+                        )}
                       </td>
                       <td className="py-1">
                         <input
@@ -2095,6 +2337,20 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                           }
                           className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
                         />
+                        {row.os === 'bcOs' && bcvaDiff.os && (
+                          <div className="mt-1 flex flex-wrap items-center gap-1 text-xs text-amber-800">
+                            <span>
+                              Khác đơn kính cuối ({refraction.finalVaOs})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => applyBcvaFromFinalRx('os')}
+                              className="rounded border border-amber-300 bg-white px-1.5 py-0.5 font-medium hover:bg-amber-50"
+                            >
+                              Đồng bộ
+                            </button>
+                          </div>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -2102,8 +2358,9 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
               </table>
             </div>
             <p className="mt-1 text-xs text-slate-500">
-              BCVA: nhập tay sẽ đánh dấu nguồn “manual”; xóa trống trả về
-              “finalRx” (đồng bộ từ đơn kính làm ở task khúc xạ sau).
+              BCVA tự đồng bộ từ Final Rx khi ô đang trống hoặc nguồn là
+              “finalRx”; nếu bác sĩ nhập tay (“manual”) thì giữ nguyên và hiện
+              nhắc “Khác đơn kính cuối” để bấm Đồng bộ.
             </p>
           </div>
 
@@ -2502,7 +2759,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                   )
                 }
               />
-              <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+              <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
                 <label className="text-xs text-slate-600">
                   ADD OD
                   <input
@@ -2532,7 +2789,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                   />
                 </label>
                 <label className="text-xs text-slate-600">
-                  PD (mm)
+                  PD xa (mm)
                   <input
                     type="number"
                     step="0.5"
@@ -2541,6 +2798,20 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                     value={refraction.oldPd}
                     onChange={(event) =>
                       updateRefraction('oldPd', event.target.value)
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                  />
+                </label>
+                <label className="text-xs text-slate-600">
+                  PD gần (mm)
+                  <input
+                    type="number"
+                    step="0.5"
+                    min={38}
+                    max={78}
+                    value={refraction.oldPdNear}
+                    onChange={(event) =>
+                      updateRefraction('oldPdNear', event.target.value)
                     }
                     className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
                   />
@@ -2699,8 +2970,8 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                   <input
                     type="number"
                     step="0.5"
-                    min={40}
-                    max={80}
+                    min={38}
+                    max={78}
                     value={refraction.finalPdNear}
                     onChange={(event) =>
                       updateRefraction('finalPdNear', event.target.value)
@@ -2712,6 +2983,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
               <label className="text-xs text-slate-600">
                 VA sau kính OD
                 <input
+                  list="va-suggestions"
                   value={refraction.finalVaOd}
                   maxLength={30}
                   onChange={(event) =>
@@ -2723,6 +2995,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
               <label className="text-xs text-slate-600">
                 VA sau kính OS
                 <input
+                  list="va-suggestions"
                   value={refraction.finalVaOs}
                   maxLength={30}
                   onChange={(event) =>
@@ -2732,6 +3005,99 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                 />
               </label>
             </div>
+            <p className="mt-1 text-xs text-slate-500">
+              VA sau kính dùng cùng định dạng tự do ≤ 30 ký tự như Khối C
+              (10/10, ĐNT 0,5m, AS (+), CF 1m…); có gợi ý nhanh khi bấm vào ô.
+            </p>
+
+            {rxVisibility.prism && (
+              <div className="mt-2 rounded-lg border border-slate-200 bg-white p-2">
+                <button
+                  type="button"
+                  onClick={() => setPrismOpen((value) => !value)}
+                  className="text-xs font-medium text-teal-800 hover:underline"
+                >
+                  {prismOpen
+                    ? '− Ẩn lăng kính (Prism)'
+                    : '+ Thêm lăng kính (Prism)'}
+                </button>
+                {prismOpen && (
+                  <div className="mt-2 space-y-2">
+                    <p className="text-xs text-slate-500">
+                      Công suất {PRISM_MIN}..20 Δ, bước 0.25; gốc BI/BO/BU/BD.
+                      Không cộng dồn vào SPH/CYL.
+                    </p>
+                    {(['od', 'os'] as const).map((side) => {
+                      const power =
+                        side === 'od'
+                          ? refraction.prismOdPower
+                          : refraction.prismOsPower
+                      const base =
+                        side === 'od'
+                          ? refraction.prismOdBase
+                          : refraction.prismOsBase
+                      const warn =
+                        parseNumberInput(power) !== null &&
+                        (parseNumberInput(power) as number) > PRISM_WARN
+                      return (
+                        <div
+                          key={side}
+                          className="grid grid-cols-[3.5rem_1fr_6rem] items-center gap-2"
+                        >
+                          <span className="text-xs font-medium text-slate-600">
+                            {side === 'od' ? 'OD' : 'OS'}
+                          </span>
+                          <input
+                            aria-label={`Prism power ${side.toUpperCase()}`}
+                            type="number"
+                            step="0.25"
+                            min={PRISM_MIN}
+                            max={20}
+                            placeholder="Δ"
+                            value={power}
+                            onChange={(event) =>
+                              updateRefraction(
+                                side === 'od'
+                                  ? 'prismOdPower'
+                                  : 'prismOsPower',
+                                event.target.value,
+                              )
+                            }
+                            className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                          />
+                          <select
+                            aria-label={`Prism base ${side.toUpperCase()}`}
+                            value={base}
+                            onChange={(event) =>
+                              updateRefraction(
+                                side === 'od'
+                                  ? 'prismOdBase'
+                                  : 'prismOsBase',
+                                event.target.value as PrismBase | '',
+                              )
+                            }
+                            className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                          >
+                            <option value="">— Gốc —</option>
+                            {PRISM_BASES.map((option) => (
+                              <option key={option} value={option}>
+                                {option}
+                              </option>
+                            ))}
+                          </select>
+                          {warn && (
+                            <p className="col-span-3 text-xs text-amber-700">
+                              Công suất &gt; {PRISM_WARN} Δ — kiểm tra lại chỉ
+                              định lăng kính.
+                            </p>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
             {rxVisibility.contactLens && (
               <div className="mt-2 grid grid-cols-2 gap-2 rounded-lg border border-teal-200 bg-white p-2 sm:grid-cols-3">
@@ -2859,6 +3225,95 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
           </button>
         </div>
       </div>
+
+      {staffClaim && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                Link &amp; Mã QR tra cứu
+              </h2>
+              <p className="mt-1 text-xs text-slate-500">
+                Tạo link riêng cho lượt khám này (không phụ thuộc nút In A4).
+                URL chỉ chứa <code className="font-mono">#/lookup?t=…</code>.
+              </p>
+            </div>
+            {shareExpiresAt && (
+              <span className="rounded-full bg-teal-50 px-2.5 py-1 text-xs font-medium text-teal-800">
+                Hiệu lực đến {shareExpiresAt.toLocaleDateString('vi-VN')}
+              </span>
+            )}
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium text-slate-600">
+              Hiệu lực:
+            </span>
+            {([7, 30] as const).map((days) => (
+              <button
+                key={days}
+                type="button"
+                aria-pressed={tokenDays === days}
+                onClick={() => setTokenDays(days)}
+                className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+                  tokenDays === days
+                    ? 'border-teal-700 bg-teal-700 text-white'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                {days} ngày
+              </button>
+            ))}
+            {hasRefractionData && (
+              <button
+                type="button"
+                aria-pressed={tokenDays === 90}
+                onClick={() => setTokenDays(90)}
+                className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+                  tokenDays === 90
+                    ? 'border-teal-700 bg-teal-700 text-white'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                90 ngày (có đơn kính)
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void handleCopyShareLink()}
+              disabled={sharing || !online}
+              className="rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300"
+            >
+              {sharing ? 'Đang tạo link…' : 'Copy link QR'}
+            </button>
+          </div>
+
+          {!online && (
+            <p className="mt-2 text-xs font-medium text-red-700">
+              Cần kết nối mạng để tạo/gia hạn link QR.
+            </p>
+          )}
+          {shareError && (
+            <p role="alert" className="mt-2 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
+              {shareError}
+            </p>
+          )}
+          {shareMessage && (
+            <p className="mt-2 rounded-lg bg-teal-50 px-3 py-2 text-sm text-teal-800">
+              {shareMessage}
+            </p>
+          )}
+          {shareLink && (
+            <input
+              readOnly
+              aria-label="Link QR tra cứu"
+              value={shareLink}
+              onFocus={(event) => event.currentTarget.select()}
+              className="mt-2 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-700"
+            />
+          )}
+        </div>
+      )}
 
       <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">

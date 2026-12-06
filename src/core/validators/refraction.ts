@@ -5,11 +5,13 @@
  * Quyết định đã chốt (design-neon §3, plan-neon-gap §1.3):
  * - SPH -20..+20, CYL -6..0, bước 0.25.
  * - AXIS số nguyên 0..180; bắt buộc khi CYL khác 0.
- * - ADD 0..+4, PD 40..80 mm.
+ * - ADD 0..+4; PD xa 40..80 mm, PD gần 38..78 mm, bước 0.5; PD gần ≤ PD xa.
+ * - Lăng kính (prism) 0.25..20 Δ bước 0.25, base BI/BO/BU/BD, đủ cặp.
  * - `lensType` đúng 8 giá trị enum chặt.
  */
 
-import type { LensType } from '../../types/firestore'
+import type { LensType, PrismBase } from '../../types/firestore'
+import { isValidVaValue } from './clinical'
 
 export const LENS_TYPES: readonly LensType[] = [
   'SV_Glasses',
@@ -41,9 +43,21 @@ export const AXIS_MIN = 0
 export const AXIS_MAX = 180
 export const ADD_MIN = 0
 export const ADD_MAX = 4
-export const PD_MIN = 40
-export const PD_MAX = 80
+export const PD_FAR_MIN = 40
+export const PD_FAR_MAX = 80
+export const PD_NEAR_MIN = 38
+export const PD_NEAR_MAX = 78
+/** Giữ tên cũ cho tương thích: PD mặc định là PD xa. */
+export const PD_MIN = PD_FAR_MIN
+export const PD_MAX = PD_FAR_MAX
+export const PRISM_MIN = 0.25
+export const PRISM_MAX = 20
+/** Ngưỡng cảnh báo mềm trên UI (không phải lỗi validator). */
+export const PRISM_WARN = 10
 export const REFRACTION_STEP = 0.25
+export const PD_STEP = 0.5
+
+export const PRISM_BASES: readonly PrismBase[] = ['BI', 'BO', 'BU', 'BD']
 
 const EPSILON = 1e-9
 
@@ -60,6 +74,8 @@ export interface LensFieldVisibility {
   pd: 'hidden' | 'far' | 'both'
   /** Có hiện khối thông số kính áp tròng (BC/DIA/Hãng/Lịch đeo). */
   contactLens: boolean
+  /** Có hiện khối lăng kính (chỉ nhóm kính gọng, không áp tròng/Ortho-K). */
+  prism: boolean
   /** `hidden`: không hiện; `optional`: tùy chọn; `required`: bắt buộc. */
   note: 'hidden' | 'optional' | 'required'
 }
@@ -70,32 +86,70 @@ export function lensFieldVisibility(
 ): LensFieldVisibility {
   switch (lensType) {
     case 'SV_Glasses':
-      return { add: 'hidden', pd: 'far', contactLens: false, note: 'optional' }
+      return {
+        add: 'hidden',
+        pd: 'far',
+        contactLens: false,
+        prism: true,
+        note: 'optional',
+      }
     case 'Bifocal':
     case 'Progressive':
       return {
         add: 'required',
         pd: 'both',
         contactLens: false,
+        prism: true,
         note: 'optional',
       }
     case 'Myopia_Control':
-      return { add: 'hidden', pd: 'far', contactLens: false, note: 'optional' }
+      return {
+        add: 'hidden',
+        pd: 'far',
+        contactLens: false,
+        prism: true,
+        note: 'optional',
+      }
     case 'SV_Contact':
-      return { add: 'hidden', pd: 'hidden', contactLens: true, note: 'optional' }
+      return {
+        add: 'hidden',
+        pd: 'hidden',
+        contactLens: true,
+        prism: false,
+        note: 'optional',
+      }
     case 'Progressive_Contact':
       return {
         add: 'required',
         pd: 'hidden',
         contactLens: true,
+        prism: false,
         note: 'optional',
       }
     case 'Ortho_K':
-      return { add: 'hidden', pd: 'hidden', contactLens: true, note: 'optional' }
+      return {
+        add: 'hidden',
+        pd: 'hidden',
+        contactLens: true,
+        prism: false,
+        note: 'optional',
+      }
     case 'Other':
-      return { add: 'optional', pd: 'both', contactLens: false, note: 'optional' }
+      return {
+        add: 'optional',
+        pd: 'both',
+        contactLens: false,
+        prism: true,
+        note: 'optional',
+      }
     default:
-      return { add: 'optional', pd: 'both', contactLens: false, note: 'optional' }
+      return {
+        add: 'optional',
+        pd: 'both',
+        contactLens: false,
+        prism: true,
+        note: 'optional',
+      }
   }
 }
 
@@ -155,6 +209,40 @@ export function isValidPd(value: unknown): value is number {
   return typeof value === 'number' && inRange(value, PD_MIN, PD_MAX)
 }
 
+/** PD xa 40..80 mm, bước 0.5. */
+export function isValidPdFar(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    inRange(value, PD_FAR_MIN, PD_FAR_MAX) &&
+    Math.abs(value * 2 - Math.round(value * 2)) < EPSILON
+  )
+}
+
+/** PD gần 38..78 mm, bước 0.5. */
+export function isValidPdNear(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    inRange(value, PD_NEAR_MIN, PD_NEAR_MAX) &&
+    Math.abs(value * 2 - Math.round(value * 2)) < EPSILON
+  )
+}
+
+/** Lăng kính 0.25..20 Δ, bước 0.25. */
+export function isValidPrismPower(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    inRange(value, PRISM_MIN, PRISM_MAX) &&
+    isQuarterStep(value)
+  )
+}
+
+export function isPrismBase(value: unknown): value is PrismBase {
+  return (
+    typeof value === 'string' &&
+    (PRISM_BASES as readonly string[]).includes(value)
+  )
+}
+
 /** CYL khác 0 bắt buộc có AXIS. */
 export function cylRequiresAxis(eye: RefractionEyeValue): boolean {
   return eye.cyl !== null && eye.cyl !== 0
@@ -164,6 +252,16 @@ export type RefractionErrors = Record<string, string>
 
 export interface RefractionEyeDraft extends RefractionEyeValue {}
 
+export interface PrismEyeDraft {
+  power: number | null
+  base: PrismBase | '' | null
+}
+
+export interface PrismDraft {
+  od: PrismEyeDraft
+  os: PrismEyeDraft
+}
+
 export interface RefractionValidationInput {
   oldRx: {
     od: RefractionEyeDraft
@@ -171,6 +269,7 @@ export interface RefractionValidationInput {
     addOd: number | null
     addOs: number | null
     pd: number | null
+    pdNear?: number | null
   }
   objective: {
     od: RefractionEyeDraft
@@ -186,6 +285,7 @@ export interface RefractionValidationInput {
     pdNear: number | null
     vaOd: string
     vaOs: string
+    prism?: PrismDraft | null
   }
   lensType: LensType | ''
   instructions: string
@@ -233,6 +333,48 @@ function validateAdd(
   }
 }
 
+function validatePrism(
+  prefix: 'od' | 'os',
+  eye: PrismEyeDraft,
+  errors: RefractionErrors,
+): void {
+  const hasPower = eye.power !== null
+  const hasBase = eye.base !== null && eye.base !== ''
+  if (!hasPower && !hasBase) return
+  if (!hasPower || !hasBase) {
+    errors[`finalRx.prism.${prefix}`] =
+      `${eyeLabel(prefix)}: lăng kính cần đủ cả công suất (Δ) và gốc BI/BO/BU/BD.`
+    return
+  }
+  if (!isValidPrismPower(eye.power)) {
+    errors[`finalRx.prism.${prefix}.power`] =
+      `${eyeLabel(prefix)}: lăng kính phải trong ${PRISM_MIN}..${PRISM_MAX} Δ, bước ${REFRACTION_STEP}.`
+  }
+  if (!isPrismBase(eye.base)) {
+    errors[`finalRx.prism.${prefix}.base`] =
+      `${eyeLabel(prefix)}: gốc lăng kính phải là BI, BO, BU hoặc BD.`
+  }
+}
+
+function validatePdPair(
+  far: number | null,
+  near: number | null,
+  errors: RefractionErrors,
+  base: string,
+  includeNear: boolean,
+): void {
+  if (far !== null && !isValidPdFar(far)) {
+    errors[`${base}.pdFar`] = `PD xa phải trong ${PD_FAR_MIN}..${PD_FAR_MAX} mm, bước ${PD_STEP}.`
+  }
+  if (!includeNear) return
+  if (near !== null && !isValidPdNear(near)) {
+    errors[`${base}.pdNear`] = `PD gần phải trong ${PD_NEAR_MIN}..${PD_NEAR_MAX} mm, bước ${PD_STEP}.`
+  }
+  if (far !== null && near !== null && near > far) {
+    errors[`${base}.pdNear`] = 'PD gần phải nhỏ hơn hoặc bằng PD xa.'
+  }
+}
+
 /**
  * Kiểm tra toàn bộ form khúc xạ (Old Rx / Objective / Final Rx).
  * Trả object lỗi rỗng nếu hợp lệ. Trường bỏ trống (null) hợp lệ.
@@ -246,8 +388,22 @@ export function validateRefraction(
   validateEye('os', input.oldRx.os, errors, 'oldRx')
   validateAdd('od', input.oldRx.addOd, errors, 'oldRx')
   validateAdd('os', input.oldRx.addOs, errors, 'oldRx')
-  if (input.oldRx.pd !== null && !isValidPd(input.oldRx.pd)) {
-    errors['oldRx.pd'] = `PD phải trong ${PD_MIN}..${PD_MAX} mm.`
+  if (input.oldRx.pd !== null && input.oldRx.pd !== undefined && !isValidPdFar(input.oldRx.pd)) {
+    errors['oldRx.pd'] =
+      `PD phải trong ${PD_FAR_MIN}..${PD_FAR_MAX} mm, bước ${PD_STEP}.`
+  }
+  const oldPdNear = input.oldRx.pdNear ?? null
+  if (oldPdNear !== null && !isValidPdNear(oldPdNear)) {
+    errors['oldRx.pdNear'] =
+      `PD gần phải trong ${PD_NEAR_MIN}..${PD_NEAR_MAX} mm, bước ${PD_STEP}.`
+  }
+  if (
+    input.oldRx.pd !== null &&
+    input.oldRx.pd !== undefined &&
+    oldPdNear !== null &&
+    oldPdNear > input.oldRx.pd
+  ) {
+    errors['oldRx.pdNear'] = 'PD gần phải nhỏ hơn hoặc bằng PD xa.'
   }
 
   if (input.objective) {
@@ -272,16 +428,27 @@ export function validateRefraction(
   }
 
   if (visibility.pd !== 'hidden') {
-    if (input.finalRx.pdFar !== null && !isValidPd(input.finalRx.pdFar)) {
-      errors['finalRx.pdFar'] = `PD xa phải trong ${PD_MIN}..${PD_MAX} mm.`
-    }
-    if (
-      visibility.pd === 'both' &&
-      input.finalRx.pdNear !== null &&
-      !isValidPd(input.finalRx.pdNear)
-    ) {
-      errors['finalRx.pdNear'] = `PD gần phải trong ${PD_MIN}..${PD_MAX} mm.`
-    }
+    validatePdPair(
+      input.finalRx.pdFar,
+      input.finalRx.pdNear,
+      errors,
+      'finalRx',
+      visibility.pd === 'both',
+    )
+  }
+
+  if (visibility.prism && input.finalRx.prism) {
+    validatePrism('od', input.finalRx.prism.od, errors)
+    validatePrism('os', input.finalRx.prism.os, errors)
+  }
+
+  if (!isValidVaValue(input.finalRx.vaOd)) {
+    errors['finalRx.vaOd'] =
+      'VA sau kính OD phải là chuỗi ≤ 30 ký tự, không phải ngày.'
+  }
+  if (!isValidVaValue(input.finalRx.vaOs)) {
+    errors['finalRx.vaOs'] =
+      'VA sau kính OS phải là chuỗi ≤ 30 ký tự, không phải ngày.'
   }
 
   if (input.instructions.length > 500) {

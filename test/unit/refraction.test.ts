@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import {
   LENS_TYPES,
+  PRISM_BASES,
   isLensType,
+  isPrismBase,
   isValidAdd,
   isValidAxis,
   isValidCyl,
   isValidPd,
+  isValidPdFar,
+  isValidPdNear,
+  isValidPrismPower,
   isValidSph,
   lensFieldVisibility,
   validateRefraction,
@@ -125,6 +130,54 @@ describe('ADD và PD', () => {
     expect(isValidPd(80.5)).toBe(false)
   })
 
+  it('PD xa 40..80 và PD gần 38..78, bước 0.5', () => {
+    expect(isValidPdFar(40)).toBe(true)
+    expect(isValidPdFar(40.5)).toBe(true)
+    expect(isValidPdFar(80)).toBe(true)
+    expect(isValidPdFar(39.5)).toBe(false)
+    expect(isValidPdFar(80.5)).toBe(false)
+    expect(isValidPdFar(62.3)).toBe(false)
+
+    expect(isValidPdNear(38)).toBe(true)
+    expect(isValidPdNear(77.5)).toBe(true)
+    expect(isValidPdNear(78)).toBe(true)
+    expect(isValidPdNear(37.5)).toBe(false)
+    expect(isValidPdNear(78.5)).toBe(false)
+    expect(isValidPdNear(40.2)).toBe(false)
+  })
+
+  it('PD gần không được lớn hơn PD xa', () => {
+    const input = validInput()
+    input.lensType = 'Bifocal'
+    input.finalRx.addOd = 1.5
+    input.finalRx.pdFar = 62
+    input.finalRx.pdNear = 63
+    expect(validateRefraction(input)['finalRx.pdNear']).toBeTruthy()
+
+    input.finalRx.pdNear = 60
+    expect(validateRefraction(input)['finalRx.pdNear']).toBeUndefined()
+  })
+
+  it('SV_Glasses ẩn PD gần nên không chặn giá trị cũ', () => {
+    const input = validInput()
+    input.finalRx.pdFar = 60
+    input.finalRx.pdNear = 64
+    expect(validateRefraction(input)).toEqual({})
+  })
+
+  it('oldRx: pdNear <= pd và đúng dải 38..78', () => {
+    const input = validInput()
+    input.oldRx.pd = 62
+    input.oldRx.pdNear = 63
+    expect(validateRefraction(input)['oldRx.pdNear']).toBeTruthy()
+
+    input.oldRx.pdNear = 61
+    expect(validateRefraction(input)['oldRx.pdNear']).toBeUndefined()
+
+    input.oldRx.pdNear = 80
+    expect(validateRefraction(input)['oldRx.pdNear']).toBeTruthy()
+  })
+
   it('Progressive bắt buộc ADD ≥ 1 mắt; thiếu thì báo lỗi', () => {
     const input = validInput()
     input.lensType = 'Progressive'
@@ -171,6 +224,88 @@ describe('ẩn/hiện trường theo lensType (§1.3)', () => {
     const visibility = lensFieldVisibility('Myopia_Control')
     expect(visibility.add).toBe('hidden')
     expect(visibility.pd).toBe('far')
+  })
+})
+
+describe('lăng kính (prism)', () => {
+  it('power 0.25..20 Δ, bội 0.25', () => {
+    expect(isValidPrismPower(0.25)).toBe(true)
+    expect(isValidPrismPower(2)).toBe(true)
+    expect(isValidPrismPower(20)).toBe(true)
+    expect(isValidPrismPower(0)).toBe(false)
+    expect(isValidPrismPower(0.1)).toBe(false)
+    expect(isValidPrismPower(20.25)).toBe(false)
+    expect(isValidPrismPower(1.3)).toBe(false)
+  })
+
+  it('base chỉ nhận BI/BO/BU/BD', () => {
+    expect(PRISM_BASES).toEqual(['BI', 'BO', 'BU', 'BD'])
+    for (const base of PRISM_BASES) {
+      expect(isPrismBase(base)).toBe(true)
+    }
+    expect(isPrismBase('BU')).toBe(true)
+    expect(isPrismBase('XX')).toBe(false)
+    expect(isPrismBase('')).toBe(false)
+    expect(isPrismBase(null)).toBe(false)
+  })
+
+  it('chỉ hiện với nhóm kính gọng, ẩn với áp tròng/Ortho-K', () => {
+    for (const lensType of [
+      'SV_Glasses',
+      'Bifocal',
+      'Progressive',
+      'Myopia_Control',
+      'Other',
+    ] as const) {
+      expect(lensFieldVisibility(lensType).prism).toBe(true)
+    }
+    for (const lensType of [
+      'SV_Contact',
+      'Progressive_Contact',
+      'Ortho_K',
+    ] as const) {
+      expect(lensFieldVisibility(lensType).prism).toBe(false)
+    }
+  })
+
+  it('bắt buộc đủ cặp power + base; bỏ trống cả hai = hợp lệ', () => {
+    const input = validInput()
+    input.finalRx.prism = {
+      od: { power: 2, base: '' },
+      os: { power: null, base: 'BI' },
+    }
+    const errors = validateRefraction(input)
+    expect(errors['finalRx.prism.od']).toBeTruthy()
+    expect(errors['finalRx.prism.os']).toBeTruthy()
+
+    input.finalRx.prism = {
+      od: { power: 2, base: 'BI' },
+      os: { power: null, base: null },
+    }
+    expect(validateRefraction(input)).toEqual({})
+  })
+
+  it('power ngoài dải hoặc sai bước bị chặn', () => {
+    const input = validInput()
+    input.finalRx.prism = {
+      od: { power: 20.5, base: 'BO' },
+      os: { power: 1.3, base: 'BU' },
+    }
+    const errors = validateRefraction(input)
+    expect(errors['finalRx.prism.od.power']).toBeTruthy()
+    expect(errors['finalRx.prism.os.power']).toBeTruthy()
+  })
+
+  it('không cộng dồn vào SPH/CYL (độc lập hoàn toàn)', () => {
+    const input = validInput()
+    input.finalRx.prism = {
+      od: { power: 2, base: 'BD' },
+      os: { power: null, base: null },
+    }
+    const errors = validateRefraction(input)
+    expect(errors['finalRx.od.sph']).toBeUndefined()
+    expect(errors['finalRx.od.cyl']).toBeUndefined()
+    expect(errors['finalRx.od.axis']).toBeUndefined()
   })
 })
 

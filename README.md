@@ -133,15 +133,27 @@ CI chạy các bước trên mỗi push `main`: https://github.com/drthe92/pk-ma
 - Chọn **8 loại tròng** (`SV_Glasses`, `Bifocal`, `Progressive`,
   `Myopia_Control`, `SV_Contact`, `Progressive_Contact`, `Ortho_K`, `Other`);
   trường ADD/PD/BC-DIA-Hãng-Lịch đeo tự ẩn/hiện theo loại tròng.
+- **Lăng kính (prism) tùy chọn** trong khối thu gọn “+ Thêm lăng kính”:
+  công suất 0.25–20 Δ bước 0.25 (cảnh báo mềm khi > 10 Δ), gốc BI/BO/BU/BD,
+  bắt buộc đủ cặp; chỉ hiện với nhóm kính gọng, ẩn với áp tròng/Ortho-K, không
+  cộng dồn vào SPH/CYL. Chỉ in hàng **Lăng kính** khi có dữ liệu.
+- **Old Rx** có thêm **PD gần** (38–78 mm, bước 0.5; luôn ≤ PD xa 40–80 mm);
+  nút **Tải Old Rx** map cả `pd` và `pdNear` từ đơn kính gần nhất.
 - **Lưu khúc xạ** ghi `refractions/{encounterId}` tách khỏi encounter, có
   `version` +1 (optimistic locking mềm). Online-only: mất mạng trả lỗi ngay.
-- **In đơn kính (A4)** hỏi hiệu lực QR **30 hoặc 90 ngày**; QR sinh 100% tại
-  trình duyệt bằng thư viện `qrcode` (SVG), URL chỉ
+- Khối **Link & Mã QR tra cứu** độc lập với nút In: chọn hiệu lực **7 / 30 / 90
+  ngày** (90 chỉ khi lượt khám có đơn kính), tạo token rồi copy URL; tự khóa khi
+  mất mạng. **In đơn kính (A4)** dùng mã QR đã tạo, sinh 100% tại trình duyệt
+  bằng thư viện `qrcode` (SVG), URL chỉ
   `https://<domain>/#/lookup?t=<tokenId>` — không có Encounter_ID/Patient_ID/
-  SĐT/tên. Nút in bị khóa khi mất mạng.
-- Token lưu ở `share_tokens/{tokenId}` (24 byte base64url ≥192 bit), mặc định
-  30 ngày, `revoked: false`; thu hồi bằng `revoked: true` (link chết tức thì).
-  In lại đơn đang hoạt động sẽ **cập nhật** token hiện có của lượt khám.
+  SĐT/tên. Nút in và nút tạo token đều bị khóa khi mất mạng.
+- Token lưu ở `share_tokens/{tokenId}` (**32 byte base64url = 256-bit, 43 ký
+  tự**), mặc định 30 ngày, `revoked: false`; thu hồi bằng `revoked: true` (link
+  chết tức thì). Chỉ **gia hạn trên cùng tokenId** khi token còn hạn
+  (`revoked == false` và `expiresAt > now`); token đã hết hạn/bị thu hồi luôn
+  sinh tokenId 256-bit mới. Rules ép `expiresAt` không quá 90 ngày kể từ
+  `request.time` ở cả create và update. Truy vết `ttlDays/updatedAt/updatedBy/
+  extendedAt/extendedBy/revokedAt/revokedBy` trên doc token.
 - Domain QR lấy từ `VITE_PUBLIC_ORIGIN` (tùy chọn), mặc định
   `https://pk.matcauvong.com`.
 
@@ -177,7 +189,7 @@ src/
     firebaseClient/    init từ VITE_FIREBASE_*, Emulator khi DEV, Anonymous Auth
     repositories/      booking + clinic (tiếp nhận, hàng đợi, saveEncounter, đơn thuốc)
     validators/        booking (SĐT/ngày/slot) + clinical (VA, IOP, giám hộ <72th)
-    printEngine/       TODO in A4 client-side + QR local
+    printEngine/       in đơn kính A4 client-side + QR local
   types/               schema Firestore (patients, encounters, prescriptions, ...)
 scripts/               seed-emulator.mjs (Auth Emulator, DEV only)
 test/unit/             unit test booking + clinical (không cần Emulator)
@@ -195,7 +207,8 @@ Spark thuần 100% · 0 Cloud Function · single-operator (`staff:true`) ·
 subdomain `pk.matcauvong.com` ·
 tên collection snake_case theo plan-neon-gap §7 (`share_tokens`, `staff_users`,
 `clinic_config`, `schedule_overrides`, `slot_counters`) ·
-mọi giấy in A4 · QR 30 ngày (xem lượt đó + lịch sử tóm tắt) ·
+mọi giấy in A4 · QR **256-bit** mặc định 30 ngày, đơn kính tới 90 ngày
+(xem lượt đó + lịch sử tóm tắt) ·
 giữ cổng tra cứu tối thiểu · kho/bán hàng để Phase 2 ·
 khách tự hủy lịch trước giờ hẹn (chỉ chủ lịch; counter giảm đúng 1) ·
 bộ đếm slot chỉ dùng `slot_counters` (bỏ hẳn kiểu đếm theo ngày của Phần A) ·

@@ -14,6 +14,7 @@ import type {
   ClinicInfo,
   FinalRefraction,
   LensType,
+  PrismSpec,
 } from '../../types/firestore'
 import { LENS_TYPE_LABELS, lensFieldVisibility } from '../validators/refraction'
 
@@ -77,6 +78,11 @@ function fmt(value: number | null, signed = false): string {
   return value > 0 ? `+${text}` : text
 }
 
+function fmtPrism(prism: PrismSpec | null | undefined): string {
+  if (!prism) return '—'
+  return `${prism.power.toFixed(2)} Δ ${prism.base}`
+}
+
 export interface GlassesRxPrintData {
   clinicInfo: ClinicInfo | null
   patientName: string
@@ -87,10 +93,8 @@ export interface GlassesRxPrintData {
   finalRx: FinalRefraction
   lensType: LensType
   instructions: string
-  /** null khi offline: ẩn QR, vẫn in đơn giấy. */
-  tokenId: string | null
-  expiresAt: Date | null
-  offline: boolean
+  tokenId: string
+  expiresAt: Date
 }
 
 function buildTable(data: GlassesRxPrintData): string {
@@ -110,6 +114,13 @@ function buildTable(data: GlassesRxPrintData): string {
   if (visibility.pd === 'both') {
     rows.push(['PD gần (mm)', fmt(rx.pdNear), fmt(rx.pdNear)])
   }
+  if (rx.prism?.od || rx.prism?.os) {
+    rows.push([
+      'Lăng kính (Prism)',
+      fmtPrism(rx.prism?.od),
+      fmtPrism(rx.prism?.os),
+    ])
+  }
   rows.push(['Thị lực (VA)', rx.vaOd || '—', rx.vaOs || '—'])
 
   const body = rows
@@ -124,17 +135,15 @@ function buildTable(data: GlassesRxPrintData): string {
   return `<table class="rx"><thead><tr><th></th><th>OD (mắt phải)</th><th>OS (mắt trái)</th></tr></thead><tbody>${body}</tbody></table>`
 }
 
-function buildHtml(data: GlassesRxPrintData, qrSvg: string | null): string {
+function buildHtml(data: GlassesRxPrintData, qrSvg: string): string {
   const clinic = data.clinicInfo
   const title = clinic?.name || 'PHÒNG KHÁM MẮT CẦU VỒNG'
   const address = clinic?.address || ''
   const phone = clinic?.phone || ''
   const doctor = clinic?.doctorName || ''
-  const qrBlock = qrSvg
-    ? `<div class="qr">${qrSvg}<p class="qr-note">Quét mã để xem bệnh án/đơn kính — Hiệu lực đến ${
-        data.expiresAt ? formatVietnamDate(data.expiresAt) : '—'
-      }</p></div>`
-    : `<div class="qr-offline">Chưa có mạng để kích hoạt QR — vẫn in đơn giấy bình thường.</div>`
+  const qrBlock = `<div class="qr">${qrSvg}<p class="qr-note">Quét mã để xem bệnh án/đơn kính — Hiệu lực đến ${formatVietnamDate(
+    data.expiresAt,
+  )}</p></div>`
 
   return `<!doctype html>
 <html lang="vi">
@@ -163,7 +172,6 @@ function buildHtml(data: GlassesRxPrintData, qrSvg: string | null): string {
   .qr { text-align: center; max-width: 52mm; }
   .qr svg { width: 34mm; height: 34mm; }
   .qr-note { font-size: 10.5px; margin: 3px 0 0; }
-  .qr-offline { font-size: 11.5px; font-style: italic; border: 1px dashed #64748b; padding: 8px; max-width: 62mm; }
   .sign { text-align: center; min-width: 62mm; }
   .sign .role { font-size: 12px; }
   .sign .name { margin-top: 42px; font-weight: 700; }
@@ -209,16 +217,13 @@ function buildHtml(data: GlassesRxPrintData, qrSvg: string | null): string {
 }
 
 /**
- * Mở khung in A4 của trình duyệt với đơn kính. QR được sinh local nếu có token.
- * Trả về false nếu trình duyệt chặn popup.
+ * Mở khung in A4 của trình duyệt với đơn kính. QR (bắt buộc online) được sinh
+ * local từ tokenId. Trả về false nếu trình duyệt chặn popup.
  */
 export async function printGlassesRx(
   data: GlassesRxPrintData,
 ): Promise<boolean> {
-  const qrSvg =
-    data.tokenId && !data.offline
-      ? await renderQrSvg(buildLookupUrl(data.tokenId))
-      : null
+  const qrSvg = await renderQrSvg(buildLookupUrl(data.tokenId))
   const html = buildHtml(data, qrSvg)
   const win = window.open('', '_blank', 'width=920,height=1200')
   if (!win) return false

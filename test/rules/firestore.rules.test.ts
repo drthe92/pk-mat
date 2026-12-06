@@ -1120,6 +1120,38 @@ describe('refraction-001: khúc xạ + share token QR', () => {
   })
 })
 
+describe('share_tokens — trần 90 ngày (Neon reconcile §6.3)', () => {
+  it('staff tạo token quá 90 ngày = deny', async () => {
+    await assertFails(
+      setDoc(
+        doc(staffDb(), 'share_tokens', 'l'.repeat(43)),
+        tokenData({
+          expiresAt: Timestamp.fromMillis(Date.now() + 91 * DAY_MS),
+        }),
+      ),
+    )
+  })
+
+  it('staff gia hạn quá 90 ngày = deny, đúng 90 ngày = pass', async () => {
+    const token = 'm'.repeat(43)
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), 'share_tokens', token), tokenData())
+    })
+
+    await assertFails(
+      updateDoc(doc(staffDb(), 'share_tokens', token), {
+        expiresAt: Timestamp.fromMillis(Date.now() + 91 * DAY_MS),
+      }),
+    )
+
+    await assertSucceeds(
+      updateDoc(doc(staffDb(), 'share_tokens', token), {
+        expiresAt: Timestamp.fromMillis(Date.now() + 90 * DAY_MS),
+      }),
+    )
+  })
+})
+
 describe('clinic-fix-001: VA mở rộng, BCVA, ghi chú nội bộ, đơn thuốc', () => {
   function vaWith(overrides: Record<string, unknown> = {}) {
     return {
