@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-06 11:10 UTC (booking-fix-001)
+Cập nhật: 2026-12-06 11:27 UTC (lookup-001)
 
 ## Đã xong
 
@@ -193,13 +193,46 @@ Cập nhật: 2026-12-06 11:10 UTC (booking-fix-001)
     T2 18:00 + T7 08:30 + `customSlotTimes`) pass trên Emulator (JRE Temurin 21
     ở `/tmp/opencode`, cổng 18080 tạm vì 8080 bận).
 
+- **lookup-001 (2026-12-06 11:27 UTC):** cổng tra cứu tối thiểu chỉ-đọc.
+  - `src/core/repositories/lookup.ts`: `getShareToken(tokenId)` chỉ `getDoc`
+    đúng một document `share_tokens` (TUYỆT ĐỐI không query/list từ anonymous);
+    trả trạng thái `active | not_found | expired | revoked | denied | offline |
+    error`, thông báo tiếng Việt riêng, không lộ chi tiết nội bộ. Do Rules chỉ
+    cho anonymous `get` token còn hạn + chưa thu hồi, client không phân biệt
+    được 3 ca bị từ chối → dùng thông báo chung `denied`.
+    `listEncounterShareTokens(encounterId)` query `encounterId` + `revoked ==
+    false` chỉ cho staff.
+  - `src/core/lookup/tokenStatus.ts` + `sharePayload.ts`: logic thuần (phân
+    loại token, parse link/mã, dựng payload) để unit test không cần Emulator.
+  - `payload.share_tokens`: `patient` chỉ `{patientCode, fullName, dob,
+    gender}` (0 PII); `encounter` thêm `va` (BCVA lâm sàng), `iop`,
+    `examSummary`, `treatmentPlan`, `weightKg` (chỉ <72 tháng hoặc có đơn),
+    `followUpDate`, `followUpNote`, `lensType`, `lensTypeNote`, `prism`,
+    `instructions`, `generalAdvice`; KHÔNG có `internalDoctorNote`.
+  - `src/pages/LookupPage.tsx`: `/lookup?t=` đọc token, ô dán link/mã khi chưa
+    có token, ONLINE-ONLY (mất mạng báo “Tra cứu cần kết nối mạng” + khóa),
+    hiện định danh tối thiểu + lượt khám + VA BCVA + Final Rx + đơn thuốc +
+    lịch sử tối đa 20 lần + hạn dùng + nút In/Lưu PDF (`window.print`).
+    Hết hạn/thu hồi: chỉ hướng dẫn liên hệ PK cấp link mới, không hiện dữ liệu
+    cũ; không có nút sửa/xóa.
+  - `ClinicPage`: khối “Link đang hoạt động” liệt kê token còn hạn của lượt
+    khám, nút Copy và **Thu hồi 1 chạm**; nút **Tạo link mới / gia hạn**
+    7/30/90 ngày (90 chỉ khi có đơn kính), tái dùng `createShareToken`.
+  - Rules `validSharePayload` chặn thêm `internalDoctorNote`/`doctorNote` ở
+    cấp ngoài payload.
+  - Test: **90 unit** (78 cũ + 12 lookup) và **63 Rules** (59 cũ + 4 lookup:
+    anonymous create deny, staff list/query pass, PII address/nationalId/
+    guardian deny, internalDoctorNote deny) pass trên Emulator (JRE Temurin 21
+    `/tmp/opencode/jdk-21.0.13.1+2-jre`, cổng 18080 tạm vì 8080 bận).
+
 ## Chưa xong
 
 - Dell5468 không có Java hệ thống; Rules test chạy được bằng JRE Temurin 21
-  portable ở `/tmp/opencode` (59/59 pass sau booking-fix-001). Vẫn cần CI xác
+  portable ở `/tmp/opencode` (63/63 pass sau lookup-001). Vẫn cần CI xác
   nhận lại và nên cài Java cố định trên máy.
-- Cổng tra cứu `/#/lookup?t=` vẫn là placeholder: task refraction-001 mới tạo
-  token + QR, chưa đọc payload/khôi phục bệnh án.
+- Cổng tra cứu `/#/lookup?t=` đã đọc payload snapshot và hiển thị lượt khám +
+  lịch sử tóm tắt; phần in bệnh án/đơn thuốc A4 đầy đủ vẫn là print CSS của
+  trang tra cứu, chưa dùng chung printEngine.
 - Print bệnh án + đơn thuốc (chỉ mới có đơn kính), PWA, migration còn TODO.
 - Project `pk-matcauvong-emr` đã tạo nhưng chưa có web app / Firestore DB /
   billing, nên chưa chạy staging/production.
@@ -210,9 +243,9 @@ Cập nhật: 2026-12-06 11:10 UTC (booking-fix-001)
    dell5468.
 2. Tạo web app + Firestore DB trên project `pk-matcauvong-emr`, điền
    `.env.local`, tạo 1 tài khoản staff, gán claim `staff: true`.
-3. Cổng tra cứu tối thiểu đọc `share_tokens` + payload snapshot (QR đã có).
-4. In bệnh án/đơn thuốc A4 client-side (đơn kính đã xong).
-5. Migration 1 lần từ Sheets (giữ cả bản ghi test, ca Examining → in_progress).
+3. In bệnh án/đơn thuốc A4 client-side (đơn kính đã xong; Portal đã in bằng
+   print CSS).
+4. Migration 1 lần từ Sheets (giữ cả bản ghi test, ca Examining → in_progress).
 
 ## Ghi chú tài liệu
 
@@ -243,3 +276,8 @@ Cập nhật: 2026-12-06 11:10 UTC (booking-fix-001)
   nếu cần chẩn đoán.
 - `VITE_PUBLIC_ORIGIN` (tùy chọn) quyết định domain trong QR; mặc định
   `https://pk.matcauvong.com`. Cần điền domain thật trước khi deploy.
+- lookup-001: Rules chỉ cho anonymous `get` token còn hạn + chưa thu hồi nên
+  client không thể phân biệt “không tồn tại / hết hạn / đã thu hồi” (đều
+  `permission-denied`); Portal dùng một thông báo chung `denied`. Nếu cần
+  thông báo khác nhau thật sự thì phải thêm kênh trạng thái công khai (đánh
+  đổi nguy cơ dò token) — cần chốt trước khi mở rộng.

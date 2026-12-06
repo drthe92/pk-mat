@@ -6,15 +6,16 @@ import {
   createPatient,
   createShareToken,
   findPatientsByPhone,
-  getActiveShareToken,
   getClinicInfo,
   getEncounter,
   getOldRx,
   getPatient,
   getPrescription,
   getRefraction,
+  listEncounterShareTokens,
   listMedicines,
   listRxHistory,
+  revokeToken,
   saveEncounter,
   savePrescription,
   saveRefraction,
@@ -23,7 +24,9 @@ import {
   type MedicineWithId,
   type PatientWithId,
   type RefractionSaveInput,
+  type ShareTokenWithId,
 } from '../core/repositories'
+import { buildSharePayload as buildSharePayloadRecord } from '../core/lookup/sharePayload'
 import {
   ageInMonths,
   isGuardianRequired,
@@ -1213,6 +1216,8 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   const [shareMessage, setShareMessage] = useState<string | null>(null)
   const [shareError, setShareError] = useState<string | null>(null)
   const [sharing, setSharing] = useState(false)
+  const [shareTokens, setShareTokens] = useState<ShareTokenWithId[]>([])
+  const [revokingTokenId, setRevokingTokenId] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -1255,12 +1260,14 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         const foundPatient = await getPatient(found.patientId)
         if (!cancelled) setPatient(foundPatient)
 
-        const [savedRx, latestRx, activeToken] = await Promise.all([
+        const [savedRx, latestRx, activeTokens] = await Promise.all([
           getRefraction(encounterId).catch(() => null),
           getOldRx(found.patientId).catch(() => null),
-          getActiveShareToken(encounterId).catch(() => null),
+          listEncounterShareTokens(encounterId).catch(() => []),
         ])
         if (!cancelled) {
+          setShareTokens(activeTokens)
+          const activeToken = activeTokens[0] ?? null
           if (activeToken) {
             setShareLink(buildLookupUrl(activeToken.id))
             setShareExpiresAt(activeToken.expiresAt.toDate())
@@ -1821,7 +1828,6 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     finalRx: FinalRefraction | null,
   ): ShareTokenPayload | null {
     if (!encounter) return null
-    const snapshot = encounter.patientSnapshot
     const prescriptionItems: PrescriptionItem[] = rxRows
       .filter((row) => row.name.trim() !== '')
       .map((row) => ({
@@ -1837,26 +1843,35 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         unit: row.unit.trim(),
         instruction: row.instruction.trim(),
       }))
-    return {
-      patient: {
-        patientCode: snapshot.patientCode,
-        fullName: snapshot.fullName,
-        dob: snapshot.dob,
-        gender: snapshot.gender,
-      },
-      encounter: {
-        encounterCode: encounter.encounterCode,
-        visitDate: encounter.visitDate,
-        chiefComplaint: form?.chiefComplaint ?? encounter.chiefComplaint,
-        diagnoses: (form?.diagnoses ?? encounter.diagnoses).filter(
-          (item) => item.name.trim() !== '',
-        ),
-        finalRx,
-        prescriptionItems,
-        treatmentPlan: form?.treatmentPlan ?? encounter.treatmentPlan,
-      },
+    const iopOd = form?.iopOd.trim() === '' ? null : Number(form?.iopOd)
+    const iopOs = form?.iopOs.trim() === '' ? null : Number(form?.iopOs)
+    const weightKg =
+      form && form.weightKg.trim() !== '' ? Number(form.weightKg) : null
+    return buildSharePayloadRecord({
+      encounter,
+      finalRx,
+      lensType: refraction.lensType,
+      lensTypeNote: refraction.lensTypeNote,
+      instructions: refraction.instructions,
+      prescriptionItems,
+      generalAdvice: '',
+      chiefComplaint: form?.chiefComplaint ?? encounter.chiefComplaint,
+      diagnoses: form?.diagnoses ?? encounter.diagnoses,
+      treatmentPlan: form?.treatmentPlan ?? encounter.treatmentPlan,
+      va: form?.va ?? encounter.va,
+      iop: form
+        ? { od: iopOd, os: iopOs, method: form.iopMethod }
+        : encounter.iop,
+      exam: form?.exam ?? encounter.exam,
+      weightKg: form ? weightKg : encounter.weightKg,
+      followUpDate: form
+        ? form.followUpDate.trim() === ''
+          ? null
+          : form.followUpDate
+        : encounter.followUpDate,
+      followUpNote: encounter.followUpNote ?? '',
       history: [],
-    }
+    })
   }
 
   async function copyText(text: string): Promise<boolean> {
@@ -1865,6 +1880,52 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       return true
     } catch {
       return false
+    }
+  }
+
+  async function refreshShareTokens(): Promise<ShareTokenWithId[]> {
+    try {
+      const tokens = await listEncounterShareTokens(encounterId)
+      setShareTokens(tokens)
+      return tokens
+    } catch (error) {
+      setShareError(errorMessage(error, 'Không tải được danh sách link tra cứu.'))
+      return []
+    }
+  }
+
+  async function handleCopyToken(tokenId: string) {
+    const url = buildLookupUrl(tokenId)
+    const copied = await copyText(url)
+    setShareMessage(
+      copied
+        ? 'Đã copy link tra cứu vào clipboard.'
+        : 'Không copy tự động được — chọn link bên dưới để copy thủ công.',
+    )
+    setShareLink(url)
+  }
+
+  async function handleRevokeToken(tokenId: string) {
+    setShareError(null)
+    setShareMessage(null)
+    if (!online) {
+      setShareError('Cần kết nối mạng để thu hồi link tra cứu.')
+      return
+    }
+    setRevokingTokenId(tokenId)
+    try {
+      await revokeToken(tokenId)
+      setShareTokens((current) => current.filter((item) => item.id !== tokenId))
+      if (shareLink?.includes(tokenId)) {
+        setShareLink(null)
+        setShareExpiresAt(null)
+      }
+      await refreshShareTokens()
+      setShareMessage('Đã thu hồi link. Link cũ mất hiệu lực ngay lập tức.')
+    } catch (error) {
+      setShareError(errorMessage(error, 'Không thu hồi được link tra cứu.'))
+    } finally {
+      setRevokingTokenId(null)
     }
   }
 
@@ -1915,6 +1976,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
               .toLocaleDateString('vi-VN')}).`
           : `Đã tạo link QR hiệu lực ${tokenDays} ngày — copy thủ công bên dưới.`,
       )
+      await refreshShareTokens()
     } catch (error) {
       setShareError(errorMessage(error, 'Không tạo được link QR.'))
     } finally {
@@ -1956,6 +2018,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       setRefractionMessage(
         `Đã tạo mã QR hiệu lực ${tokenDays} ngày, đến ${expiresAt.toLocaleDateString('vi-VN')}.`,
       )
+      await refreshShareTokens()
 
       const clinicInfo = await getClinicInfo().catch(() => null)
       const snapshot = encounter.patientSnapshot
@@ -3277,7 +3340,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
               disabled={sharing || !online}
               className="rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300"
             >
-              {sharing ? 'Đang tạo link…' : 'Copy link QR'}
+              {sharing ? 'Đang tạo link…' : 'Tạo link mới / gia hạn'}
             </button>
           </div>
 
@@ -3305,6 +3368,51 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
               className="mt-2 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-700"
             />
           )}
+
+          <div className="mt-4 border-t border-slate-100 pt-3">
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Link đang hoạt động ({shareTokens.length})
+            </p>
+            {shareTokens.length === 0 ? (
+              <p className="mt-2 text-sm text-slate-500">
+                Chưa có link tra cứu còn hiệu lực cho lượt khám này.
+              </p>
+            ) : (
+              <ul className="mt-2 space-y-2">
+                {shareTokens.map((token) => (
+                  <li
+                    key={token.id}
+                    className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2"
+                  >
+                    <code className="font-mono text-xs text-slate-700">
+                      {token.id.slice(0, 12)}…
+                    </code>
+                    <span className="text-xs text-slate-500">
+                      Hết hạn {token.expiresAt.toDate().toLocaleDateString('vi-VN')}
+                      {token.ttlDays ? ` · ${token.ttlDays} ngày` : ''}
+                    </span>
+                    <span className="ml-auto flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyToken(token.id)}
+                        className="rounded-lg border border-teal-300 bg-white px-2.5 py-1 text-xs font-medium text-teal-800 transition hover:bg-teal-50"
+                      >
+                        Copy
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleRevokeToken(token.id)}
+                        disabled={revokingTokenId === token.id || !online}
+                        className="rounded-lg border border-red-300 bg-white px-2.5 py-1 text-xs font-semibold text-red-700 transition hover:bg-red-50 disabled:opacity-50"
+                      >
+                        {revokingTokenId === token.id ? 'Đang thu hồi…' : 'Thu hồi'}
+                      </button>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </div>
       )}
 

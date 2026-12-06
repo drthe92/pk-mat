@@ -27,6 +27,7 @@ import {
   where,
 } from 'firebase/firestore'
 import { getFirebaseClient } from '../firebaseClient'
+import { buildSharePayload } from '../lookup/sharePayload'
 import {
   ClinicError,
   getPrescription,
@@ -103,13 +104,6 @@ function currentUser() {
     )
   }
   return user
-}
-
-function toWithId<T>(snapshot: {
-  id: string
-  data: () => unknown
-}): WithId<T> {
-  return { ...(snapshot.data() as T), id: snapshot.id }
 }
 
 /* ------------------------------------------------------------------ */
@@ -447,27 +441,16 @@ export async function createShareLinkForEncounter(
       () => [],
     ),
   ])
-  const snapshot = encounter.patientSnapshot
-  const payload: ShareTokenPayload = {
-    patient: {
-      patientCode: snapshot.patientCode,
-      fullName: snapshot.fullName,
-      dob: snapshot.dob,
-      gender: snapshot.gender,
-    },
-    encounter: {
-      encounterCode: encounter.encounterCode,
-      visitDate: encounter.visitDate,
-      chiefComplaint: encounter.chiefComplaint,
-      diagnoses: (encounter.diagnoses ?? []).filter(
-        (item) => item.name.trim() !== '',
-      ),
-      finalRx: refraction?.finalRx ?? null,
-      prescriptionItems: prescription?.items ?? [],
-      treatmentPlan: encounter.treatmentPlan,
-    },
+  const payload = buildSharePayload({
+    encounter,
+    finalRx: refraction?.finalRx ?? null,
+    lensType: refraction?.lensType ?? null,
+    lensTypeNote: refraction?.lensTypeNote ?? '',
+    instructions: refraction?.instructions ?? '',
+    prescriptionItems: prescription?.items ?? [],
+    generalAdvice: prescription?.generalAdvice ?? '',
     history,
-  }
+  })
   return createShareToken(
     encounter.id,
     encounter.patientId,
@@ -488,20 +471,6 @@ export async function revokeToken(tokenId: string): Promise<void> {
       updatedAt: serverTimestamp(),
       updatedBy: user.uid,
     })
-  } catch (error) {
-    throw mapFirestoreError(error)
-  }
-}
-
-/** Đọc token (staff xem danh sách link của lượt khám). */
-export async function getShareToken(
-  tokenId: string,
-): Promise<ShareTokenWithId | null> {
-  const { db } = getFirebaseClient()
-  try {
-    const snapshot = await getDoc(doc(db, 'share_tokens', tokenId))
-    if (!snapshot.exists()) return null
-    return toWithId<ShareToken>(snapshot)
   } catch (error) {
     throw mapFirestoreError(error)
   }

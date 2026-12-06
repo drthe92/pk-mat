@@ -5,9 +5,9 @@ Hồ sơ điện tử phòng khám mắt, static SPA: **Vite + TypeScript + Reac
 Một bản build chạy được cả GitHub Pages và dell5468 nhờ `base: './'` + HashRouter.
 
 > Repo có app shell, types, Firestore Rules, test Rules, **module Đặt lịch**,
-> **module Tiếp nhận + Khám lâm sàng + Đơn thuốc** và **module Khúc xạ + Kèm
-> đơn kính + QR**. Cổng tra cứu, in bệnh án/đơn thuốc và migration còn là
-> placeholder. Xem mục "Chưa có".
+> **module Tiếp nhận + Khám lâm sàng + Đơn thuốc**, **module Khúc xạ + Kèm
+> đơn kính + QR** và **cổng tra cứu chỉ-đọc**. In bệnh án/đơn thuốc đầy đủ và
+> migration còn là placeholder. Xem mục "Chưa có".
 
 ## Yêu cầu
 
@@ -58,10 +58,12 @@ npm run preview      # xem bản build
 Chạy riêng test Rules khi emulator đã bật: `npm run test:rules:run`.
 Unit test ở `test/unit/*.test.ts`; Rules test ở `test/rules/*.test.ts` dùng
 `@firebase/rules-unit-testing`.
-Hiện có **78 unit test** (22 book-001 + 19 clinical + 30 refraction + 7 BCVA)
-và **59 Rules test** (54 cũ + 5 booking-fix-001 cho slotTime; gồm token
-anonymous còn hạn/hết hạn/thu hồi, cấm list, staff tạo/thu hồi, lensType ngoài
-enum, axis 181, cấm xóa refraction; xem chi tiết lịch sử trong `docs/STATE.md`).
+Hiện có **90 unit test** (22 book-001 + 19 clinical + 30 refraction + 7 BCVA +
+12 lookup) và **63 Rules test** (59 cũ + 4 lookup-001: anonymous create deny,
+staff list/query pass, PII address/nationalId/guardian deny,
+internalDoctorNote deny; gồm token anonymous còn hạn/hết hạn/thu hồi, cấm
+list, staff tạo/thu hồi, lensType ngoài enum, axis 181, cấm xóa refraction;
+xem chi tiết lịch sử trong `docs/STATE.md`).
 CI chạy các bước trên mỗi push `main`: https://github.com/drthe92/pk-mat/actions
 
 ## Module Đặt lịch (`/book`)
@@ -170,6 +172,26 @@ CI chạy các bước trên mỗi push `main`: https://github.com/drthe92/pk-ma
 - Domain QR lấy từ `VITE_PUBLIC_ORIGIN` (tùy chọn), mặc định
   `https://pk.matcauvong.com`.
 
+## Cổng tra cứu (`/lookup?t=`)
+
+- Mở bằng QR hoặc dán link/mã; **không cần đăng nhập**, chỉ đọc. Không dùng
+  SĐT + năm sinh, không SMS OTP, không Custom Token.
+- Repository `core/repositories/lookup.ts` chỉ `getDoc` đúng một
+  `share_tokens/{tokenId}`; **không query/list** collection này từ anonymous
+  (Rules cấm để chống vét token). Token không tồn tại/hết hạn/đã thu hồi đều bị
+  Rules từ chối; Portal hiện hướng dẫn liên hệ PK cấp link mới, không hiện dữ
+  liệu cũ.
+- Hiển thị định danh tối thiểu (`patientCode/fullName/dob/gender`), chi tiết
+  lượt khám (chẩn đoán, hướng xử trí + hẹn tái khám, BCVA `va.bcOd/bcOs`,
+  nhãn áp, tóm tắt khám thực thể), đơn kính (`refractions.finalRx`), đơn thuốc,
+  lịch sử tóm tắt tối đa 20 lần (ngày, chẩn đoán, Final Rx), hạn dùng và nút
+  **In / Lưu PDF** (`window.print`). Payload **0 PII liên hệ**, không có
+  `internalDoctorNote`.
+- ONLINE-ONLY: mất mạng hiện “Tra cứu cần kết nối mạng” và khóa thao tác.
+- Trong `/clinic/:encounterId`, staff thấy **danh sách link đang hoạt động**
+  của lượt khám, nút **Copy**, **Thu hồi 1 chạm**; nút **Tạo link mới / gia
+  hạn** 7/30/90 ngày (90 chỉ khi có đơn kính), tái dùng `createShareToken`.
+
 ## Deploy
 
 ### GitHub Pages
@@ -200,12 +222,13 @@ src/
   pages/               Dashboard (/clinic), Book, Clinic (/clinic/:encounterId), Lookup
   core/
     firebaseClient/    init từ VITE_FIREBASE_*, Emulator khi DEV, Anonymous Auth
-    repositories/      booking + clinic (tiếp nhận, hàng đợi, saveEncounter, đơn thuốc)
+    repositories/      booking, clinic, refraction, lookup (Portal chỉ-đọc)
+    lookup/            logic thuần token + dựng share payload (unit test)
     validators/        booking (SĐT/ngày/slot) + clinical (VA, IOP, giám hộ <72th)
     printEngine/       in đơn kính A4 client-side + QR local
   types/               schema Firestore (patients, encounters, prescriptions, ...)
 scripts/               seed-emulator.mjs (Auth Emulator, DEV only)
-test/unit/             unit test booking + clinical (không cần Emulator)
+test/unit/             unit test booking + clinical + lookup (không cần Emulator)
 test/rules/            test Firestore Rules trên Emulator
 firestore.rules        Rules single-operator (Custom Claim staff:true)
 firestore.indexes.json composite indexes
@@ -229,7 +252,7 @@ migrate giữ cả bản ghi test (không làm trong đợt này).
 
 ## Chưa có (cần làm ở bước sau)
 
-- Cổng tra cứu đọc `share_tokens.payload`, in bệnh án/đơn thuốc A4, PWA.
+- In bệnh án/đơn thuốc A4 đầy đủ (Portal đã in bằng print CSS), PWA.
 - Migration dữ liệu từ Sheets (giữ cả bản ghi test, ca `Examining` →
   `in_progress`).
 - Project Firebase `pk-matcauvong-emr` đã tạo (Spark, chưa có web app /

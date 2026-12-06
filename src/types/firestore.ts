@@ -267,6 +267,8 @@ export interface Encounter {
   /** Số tháng tuổi tại ngày khám — Rules dùng để chặn đơn thiếu cân nặng. */
   patientAgeMonths: number
   followUpDate: IsoDate | null
+  /** Ghi chú hẹn tái khám (tùy chọn) — hiện trên Portal, không phải ghi chú nội bộ. */
+  followUpNote?: string
   hasRefraction: boolean
   hasPrescription: boolean
   createdBy: string
@@ -446,9 +448,24 @@ export interface ShareTokenPayload {
     visitDate: IsoDate
     chiefComplaint: string
     diagnoses: Diagnosis[]
+    /** Thị lực lâm sàng (BCVA) — Portal đọc `va.bcOd/bcOs`. */
+    va?: VisualAcuity | null
+    iop?: IntraocularPressure | null
+    /** Tóm tắt khám thực thể dạng chữ; không phải toàn bộ 9 bộ phận. */
+    examSummary?: string
     finalRx: FinalRefraction | null
     prescriptionItems: PrescriptionItem[]
+    /** Hướng xử trí — hiện ở thẻ Chẩn đoán/Hướng xử trí/Hẹn tái khám. */
     treatmentPlan: string
+    /** Chỉ có khi < 72 tháng hoặc lượt khám có đơn thuốc. */
+    weightKg?: number | null
+    followUpDate?: IsoDate | null
+    followUpNote?: string
+    lensType?: LensType | null
+    lensTypeNote?: string
+    prism?: PrismPair | null
+    instructions?: string
+    generalAdvice?: string
   }
   /** Tối đa 20 lần khám gần nhất (quyết định QR xem kèm lịch sử tóm tắt). */
   history: ShareTokenHistoryItem[]

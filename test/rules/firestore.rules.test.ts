@@ -13,8 +13,10 @@ import {
   doc,
   getDoc,
   getDocs,
+  query,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore'
 
@@ -1323,6 +1325,83 @@ describe('clinic-fix-001: VA mở rộng, BCVA, ghi chú nội bộ, đơn thu�
         doc(doctorDb(), 'prescriptions', 'enc-child-weight'),
         prescriptionData({ encounterId: 'enc-child-weight' }),
       ),
+    )
+  })
+})
+
+describe('lookup-001: share_tokens bổ sung cho Cổng tra cứu', () => {
+  it('anonymous tạo shareToken = deny', async () => {
+    await assertFails(
+      setDoc(
+        doc(
+          testEnv.unauthenticatedContext().firestore(),
+          'share_tokens',
+          'n'.repeat(43),
+        ),
+        tokenData(),
+      ),
+    )
+  })
+
+  it('staff list / query share_tokens đang hoạt động = pass', async () => {
+    const token = 'o'.repeat(43)
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), 'share_tokens', token),
+        tokenData({ encounterId: 'encounter-list' }),
+      )
+    })
+
+    await assertSucceeds(getDocs(collection(staffDb(), 'share_tokens')))
+    await assertSucceeds(
+      getDocs(
+        query(
+          collection(staffDb(), 'share_tokens'),
+          where('encounterId', '==', 'encounter-list'),
+          where('revoked', '==', false),
+        ),
+      ),
+    )
+  })
+
+  it('payload chứa address/nationalId/guardian = deny', async () => {
+    const base = tokenData()
+    for (const patient of [
+      { ...base.payload.patient, address: '123 Lê Lợi' },
+      { ...base.payload.patient, nationalId: '012345678901' },
+      {
+        ...base.payload.patient,
+        guardian: { name: 'Mẹ', relation: 'Mẹ', phone: '0987654321' },
+      },
+    ]) {
+      await assertFails(
+        setDoc(doc(staffDb(), 'share_tokens', 'p'.repeat(43)), {
+          ...base,
+          payload: { ...base.payload, patient },
+        }),
+      )
+    }
+  })
+
+  it('payload internalDoctorNote ở cấp ngoài hoặc trong encounter = deny', async () => {
+    const base = tokenData()
+    await assertFails(
+      setDoc(doc(staffDb(), 'share_tokens', 'q'.repeat(43)), {
+        ...base,
+        payload: { ...base.payload, internalDoctorNote: 'ghi chú nội bộ' },
+      }),
+    )
+    await assertFails(
+      setDoc(doc(staffDb(), 'share_tokens', 'r'.repeat(43)), {
+        ...base,
+        payload: {
+          ...base.payload,
+          encounter: {
+            ...base.payload.encounter,
+            internalDoctorNote: 'ghi chú nội bộ',
+          },
+        },
+      }),
     )
   })
 })
