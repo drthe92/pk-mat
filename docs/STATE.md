@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-06 17:11 UTC (print-fix-005)
+Cập nhật: 2026-12-06 23:20 UTC (pk-deploy-001/002)
 
 ## Đã xong
 
@@ -432,6 +432,26 @@ Cập nhật: 2026-12-06 17:11 UTC (print-fix-005)
   - Kiểm chứng: `npm run lint` 0 lỗi, `npm run typecheck` 0 lỗi,
     `npm run test:unit` **144/144 pass** (repo không có script `npm test`).
     Rules chờ CI (máy không có Java).
+
+- **pk-deploy-001/002 (2026-12-06 23:20 UTC):** đóng gói deploy GitHub Pages + seed
+  staff production (repo-side; chưa chạm console).
+  - `.firebaserc` → `pk-matcauvong-emr`; `public/CNAME` đúng 1 dòng
+    `pk.matcauvong.com` (Vite copy vào `dist/`).
+  - `.github/workflows/deploy.yml` MỚI (giữ nguyên `ci.yml`): push `main` →
+    lint → typecheck → Rules test (Temurin 21 + Firestore Emulator) → build với
+    7 secret `VITE_*` (rỗng vẫn pass nhờ fallback `demo-api-key`) →
+    configure-pages/upload-pages-artifact/deploy-pages; `pages: write` +
+    `id-token: write`, concurrency `pages`.
+  - `scripts/seed-staff.mjs` (thêm devDependency `firebase-admin`): claim
+    `{staff:true, role:"owner"}` cho UID có sẵn, ghi `staff_users/{uid}`, seed
+    `clinic_config/schedule` + clinicInfo chuẩn **chỉ khi doc chưa tồn tại**;
+    không hard-code uid/email/key; README đầu file có cách chạy + xóa key.
+  - `docs/deploy-console-checklist.md` (a–i, ghi rõ repo xong / console chờ);
+    `docs/deploy-dns.md` (Cloudflare CNAME `pk` → `drthe92.github.io`, DNS only).
+  - Indexes: rà 11 index hiện có với mọi query `where`+`orderBy` trong
+    `src/core/repositories/` — **không thiếu**, không thêm index mới.
+  - Kiểm chứng: lint/typecheck/build 0 lỗi, unit 144/144 pass, `dist/` có
+    CNAME/index.html/assets; Rules chờ CI (máy không có Java).
 
 ## Chưa xong
 
