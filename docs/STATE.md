@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-06 16:08 UTC (print-test-001)
+Cập nhật: 2026-12-06 16:29 UTC (print-fix-003)
 
 ## Đã xong
 
@@ -371,15 +371,38 @@ Cập nhật: 2026-12-06 16:08 UTC (print-test-001)
   - `npm run lint` 0 lỗi; `npm run typecheck` 0 lỗi; 2 file script mới được
     kiểm thêm bằng `tsc` trực tiếp (tsconfig không include `scripts/print-test`).
 
+- **print-fix-003 (2026-12-06 16:29 UTC):** sửa 2 lỗi ngắt trang A4 do
+  print-test-001 phát hiện (chỉ sửa `src/core/printEngine`, không đổi seed/data).
+  - **Footer đơn kính:** `.footer` bỏ khỏi `break-inside: avoid`, thêm
+    `break-before: avoid` (nếu buộc ngắt trang thì kéo theo nội dung ngay trước,
+    không còn trang 2 chỉ có chữ ký). Đơn kính `.glasses-rx` thu gọn đệm khi sát
+    giới hạn: footer 16→8 px, `instructions`/`section` sát hơn, bảng lịch sử
+    padding 5→3 px + 11,5 px (giữ khoảng ký 22 mm). `ca2-don-kinh` từ 2 trang → **1
+    trang** (bảng + 3 dòng lịch sử + hẹn + chữ ký + legal); `ca1/ca3-don-kinh`
+    vẫn 1 trang.
+  - **Khối “Khúc xạ (tóm tắt)”:** chỉ khối NGẮN (không Old/Objective/
+    Subjective/contact lens, không lịch sử) mới có class `rx-summary-keep` +
+    `break-inside: avoid`; section dài vẫn ngắt tự nhiên (không lặp lỗi P0
+    `section { break-inside: avoid }`). `ca1-benh-an` giữ trọn khối ở trang 2,
+    không còn tách “Thị lực sau kính”.
+  - Render lại đủ 9 PDF/HTML bằng `scripts/print-test/render.ts` + seed cũ:
+    **5/9 vừa 1 trang**; 4 file tràn trang 2 (ca1 bệnh án/đơn thuốc, ca2 bệnh án,
+    ca3 bệnh án) đều có nội dung thật. `ca1-don-thuoc`
+    trang 2 vẫn lặp `thead`, chữ ký cùng trang. Khổ 595×841,9 pt, tiếng Việt
+    trích đúng. Chi tiết `print-test/REPORT.md`.
+  - Kiểm chứng: `npm run lint` 0 lỗi, `npm run typecheck` 0 lỗi,
+    `npm run test:unit` **144/144 pass** (repo không có script `npm test`).
+    Rules test không chạy được trên máy này (không có Java) — chờ CI.
+
 
 ## Chưa xong
 
 - Dell5468 không có Java hệ thống; Rules test chạy được bằng JRE Temurin 21
   portable ở `/tmp/opencode` (63/63 pass sau lookup-001). Vẫn cần CI xác
   nhận lại và nên cài Java cố định trên máy.
-- Đã in thử PDF A4 headless trên 3 ca giả (print-test-001): khổ/lề đúng, có
-  danh sách lỗi ngắt trang trong `print-test/REPORT.md`. Còn cần in trên máy in
-  A4 thật và xử lý lỗi ca2 đơn kính (chữ ký rơi trang 2).
+- Đã in thử PDF A4 headless trên 3 ca giả (print-test-001) và sửa 2 lỗi ngắt
+  trang ở print-fix-003: ca2 đơn kính đã vừa 1 trang, khối khúc xạ tóm tắt
+  không tách. Còn cần in trên máy in A4 thật để chốt lề/ngắt trang.
 - Portal đọc payload snapshot và in gộp 3 tờ A4 bằng printEngine; chưa có bản
   in lịch sử tóm tắt (chỉ in lượt đang xem).
 - PWA còn TODO. Migration đã có dry-run migrate-002 (7 doc khúc xạ, ghép lịch

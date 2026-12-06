@@ -473,6 +473,12 @@ const PRINT_STYLE = `
   .lens { margin-top: 8px; font-size: 13.5px; }
   .instructions { margin-top: 8px; font-size: 13px; min-height: 28px; white-space: pre-wrap; }
   .footer { margin-top: 16px; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  /* Đơn kính sát giới hạn 1 trang: thu gọn đệm + bảng lịch sử (print-fix-003). */
+  .glasses-rx .footer { margin-top: 8px; }
+  .glasses-rx .instructions { margin-top: 5px; min-height: 0; }
+  .glasses-rx section { margin-top: 7px; }
+  .glasses-rx table.rx-list th,
+  .glasses-rx table.rx-list td { padding: 3px 6px; font-size: 11.5px; line-height: 1.3; }
   .qr { text-align: center; max-width: 56mm; }
   .qr svg { width: 30mm; height: 30mm; }
   .qr-note { font-size: 10.5px; margin: 3px 0 0; }
@@ -494,9 +500,15 @@ const PRINT_STYLE = `
     body { background: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     .toolbar, .no-print { display: none !important; }
     .sheet { width: auto; margin: 0; padding: 0; }
-    tr, .patient, .footer, .sign, .qr, .head-qr, .allergy-box {
+    tr, .patient, .sign, .qr, .head-qr, .allergy-box {
       break-inside: avoid; page-break-inside: avoid;
     }
+    /* Footer không còn bị đẩy nguyên cục: giữ chữ ký liền mạch nhưng nếu phải
+       ngắt trang thì kéo theo ít nhất khối nội dung ngay trước nó. */
+    .footer { break-before: avoid; page-break-before: avoid; }
+    /* Chỉ khối "Khúc xạ (tóm tắt)" ngắn (không Old/Objective/Subjective/CL,
+       không lịch sử) mới giữ liền; section dài vẫn được ngắt tự nhiên. */
+    .rx-summary-keep { break-inside: avoid; page-break-inside: avoid; }
     thead { display: table-header-group; }
     tfoot { display: table-footer-group; }
     h2, h3 { break-after: avoid; page-break-after: avoid; }
@@ -950,7 +962,15 @@ function rxSummaryBlock(data: MedicalRecordPrintData): string {
           : ''
       }`
     : ''
-  return `<section>
+  const keepSummaryTogether =
+    !oldRx &&
+    !objective &&
+    !subjective &&
+    !data.contactLensSpec &&
+    (data.rxHistory?.length ?? 0) === 0
+  return `<section${
+    keepSummaryTogether ? ' class="rx-summary-keep"' : ''
+  }>
     <h3>Khúc xạ (tóm tắt)</h3>
     ${oldLine}
     ${objectiveLine}
@@ -1320,7 +1340,7 @@ function renderGlassesRx(data: GlassesRxPrintData): string {
   const hasFollowUp =
     trimText(data.followUpDate) !== '' || followUpNote !== ''
   const showContact = Boolean(data.contactLensSpec)
-  return `${clinicHeader(data.clinicInfo, data)}
+  return `<div class="glasses-rx">${clinicHeader(data.clinicInfo, data)}
     <h2>ĐƠN KÍNH</h2>
     <p class="visit">Ngày khám: ${escapeHtml(
       formatPrintDate(data.visitDate),
@@ -1372,7 +1392,7 @@ function renderGlassesRx(data: GlassesRxPrintData): string {
         : ''
     }
     ${footerBlock(data, 'Bác sĩ khám', data.visitDate)}
-    <p class="legal">Đơn kính chỉ dùng để cắt kính; không thay thế đơn thuốc. Vui lòng tái khám đúng hẹn.</p>`
+    <p class="legal">Đơn kính chỉ dùng để cắt kính; không thay thế đơn thuốc. Vui lòng tái khám đúng hẹn.</p></div>`
 }
 
 /** HTML đơn kính (thuần, test không cần trình duyệt). */
