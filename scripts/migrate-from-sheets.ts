@@ -1,9 +1,16 @@
 #!/usr/bin/env node
 /**
- * migrate-from-sheets.ts — migrate-001, PHA 1 DRY-RUN.
+ * migrate-from-sheets.ts — migrate-002, PHA 1 DRY-RUN.
  *
  * Đọc file export ĐÓNG BĂNG của Google Sheet (xlsx hoặc thư mục CSV), map sang
  * schema Firestore trong `src/types/firestore.ts`, và CHỈ xuất báo cáo.
+ *
+ * migrate-002 (chốt user 6/12/2026):
+ * - Mỗi dòng Refractions = 1 document riêng (đủ 7 doc), không gộp theo encounter.
+ * - Lịch hẹn thiếu Patient_ID: ghép tên không dấu + SĐT đã chuẩn hóa, chỉ khi
+ *   khớp duy nhất 1 bệnh nhân; mơ hồ/không khớp để null + exception.
+ * - Không tự điền giá trị thay thế cho dữ liệu cũ thiếu/bẩn: để null + exception.
+ * - Gắn dataQualityFlags/legacyRawVa (field kiểm toán nội bộ, không lên Portal).
  *
  * Tuyệt đối không ghi Firestore trong phiên bản này: chưa có service account và
  * chưa được user duyệt báo cáo dry-run. Cờ `--write` bị từ chối có chủ đích.
@@ -43,6 +50,29 @@ const EXPECTED = {
   prescriptionGroups: 2,
 } as const
 
+/** Baseline dry-run migrate-001 (commit f666612) để in bảng delta. */
+const BASELINE_MIGRATE_001 = {
+  commit: 'f666612',
+  fingerprint: 'efe50a9a0d59a9e6',
+  patients: 8,
+  encounters: 10,
+  refractions: 4,
+  medicines: 61,
+  prescriptionGroups: 2,
+  appointments: 8,
+  slotCounters: 0,
+  exceptions: 12,
+  appointmentMatchedByNamePhone: 0,
+  appointmentNull: 8,
+  vaInferred: 23,
+} as const
+
+/** Các cờ dataQualityFlags đã dùng — khớp `src/core/validators/dataQuality.ts`. */
+const KNOWN_DATA_QUALITY_FLAGS = [
+  'va_inferred_from_date',
+  'appointment_matched_by_name_phone',
+] as const
+
 type Cell = string | number | boolean | Date | null | undefined
 
 interface Table {
@@ -73,8 +103,8 @@ interface PatientPlan {
   legacyId: string
   fullName: string
   dob: string
-  phone: string
-  gender: 'M' | 'F' | 'O'
+  phone: string | null
+  gender: 'M' | 'F' | 'O' | null
   patientCode: string
 }
 
@@ -84,6 +114,7 @@ interface AppointmentPlan {
   scheduledDate: string
   scheduledSlot: string
   encounterIds: string[]
+  patientMatch: 'matched' | 'ambiguous' | 'not_found'
 }
 
 interface EncounterPlan {
@@ -92,7 +123,7 @@ interface EncounterPlan {
   patientLegacyId: string
   patientId: string
   visitDate: string
-  status: 'in_progress' | 'completed' | 'cancelled'
+  status: 'in_progress' | 'completed' | 'cancelled' | null
   patientAgeMonths: number
   weightKg: number | null
 }
@@ -129,6 +160,11 @@ interface RunStats {
   internalNoteCount: number
   bcvaFromFinalRxCount: number
   appointmentsWithoutPatientLink: number
+  appointmentMatches: AppointmentPlan[]
+  appointmentMatchedByNamePhone: number
+  appointmentPatientAmbiguous: number
+  appointmentPatientNotFound: number
+  dataQualityFlagUsage: Array<{ collection: string; flag: string; docs: number }>
 }
 
 /* ------------------------------------------------------------------ */
@@ -160,7 +196,7 @@ function parseCli(argv: string[]): Cli {
     }
     if (arg === '--write') {
       fail(
-        'Từ chối --write: task migrate-001 chỉ chạy dry-run. ' +
+        'Từ chối --write: task migrate-002 chỉ chạy dry-run. ' +
           'Chưa có service account và chưa được user duyệt báo cáo dry-run.',
       )
     }
@@ -181,7 +217,7 @@ function parseCli(argv: string[]): Cli {
 }
 
 function printHelp(): void {
-  console.log(`migrate-from-sheets.ts — migrate-001 dry-run
+  console.log(`migrate-from-sheets.ts — migrate-002 dry-run
 
 Cách dùng:
   npx tsx scripts/migrate-from-sheets.ts [--dry-run]
@@ -571,7 +607,7 @@ function buildPatients(
         field: 'Full_Name',
         issue: 'missing_full_name',
         detail: 'Tên trống',
-        action: 'Bổ sung tên trước khi import',
+        action: 'Bổ sung tên trước khi import; để null, không tự điền',
       })
     }
 
@@ -582,8 +618,8 @@ function buildPatients(
         legacyId,
         field: 'DOB',
         issue: 'missing_or_invalid_dob',
-        detail: cellText(getCell(row, 'DOB', 'DateOfBirth', 'BirthDate')).slice(0, 20),
-        action: 'Bổ sung ngày sinh trước khi import',
+        detail: 'Ngày sinh trống/không đọc được',
+        action: 'Bổ sung ngày sinh trước khi import; để null, không tự điền',
       })
     }
 
@@ -594,20 +630,22 @@ function buildPatients(
         legacyId,
         field: 'Phone_Hash',
         issue: 'invalid_phone',
-        detail: phone.raw,
-        action: 'Chuẩn hóa SĐT 10 số bắt đầu 0 trước khi import',
+        detail: 'SĐT không chuẩn hóa được (không in raw để tránh PII)',
+        action: 'Chuẩn hóa SĐT 10 số bắt đầu 0 trước khi import; để null',
       })
     }
 
-    const gender = normalizeGender(getCell(row, 'Gender', 'Sex'))
-    if (!gender.known) {
+    const rawGender = cellText(getCell(row, 'Gender', 'Sex'))
+    const gender = normalizeGender(rawGender)
+    const patientGender = rawGender && gender.known ? gender.gender : null
+    if (!rawGender || !gender.known) {
       exceptions.push({
         collection: 'patients',
         legacyId,
         field: 'Gender',
         issue: 'unknown_gender',
-        detail: cellText(getCell(row, 'Gender', 'Sex')).slice(0, 20),
-        action: 'Xác nhận giới tính; tạm map O',
+        detail: rawGender ? 'Giá trị giới tính không nhận diện' : 'Giới tính trống',
+        action: 'Xác nhận giới tính trước khi import; để null, không tự map O',
       })
     }
 
@@ -635,12 +673,12 @@ function buildPatients(
       data: {
         patientCode,
         legacyPatientId: legacyId,
-        fullName,
-        fullNameNormalized: normalizeName(fullName),
-        dob,
-        gender: gender.gender,
-        phone: phone.phone,
-        secondaryPhone: phone.secondary,
+        fullName: fullName || null,
+        fullNameNormalized: fullName ? normalizeName(fullName) : null,
+        dob: dob || null,
+        gender: patientGender,
+        phone: phone.valid ? phone.phone : null,
+        secondaryPhone: phone.valid ? phone.secondary : null,
         nationalId: null,
         address: null,
         guardian: null,
@@ -660,8 +698,8 @@ function buildPatients(
       legacyId,
       fullName,
       dob,
-      phone: phone.phone,
-      gender: gender.gender,
+      phone: phone.valid ? phone.phone : null,
+      gender: patientGender,
       patientCode,
     })
   }
@@ -891,7 +929,7 @@ interface RawAppointment {
   legacyId: string
   docId: string
   guestName: string
-  guestPhone: string
+  guestPhone: string | null
   scheduledDate: string
   scheduledSlot: string
   notes: string
@@ -927,8 +965,8 @@ function buildRawAppointments(
         legacyId,
         field: 'Phone',
         issue: 'invalid_phone',
-        detail: phone.raw,
-        action: 'Chuẩn hóa SĐT trước khi import',
+        detail: 'SĐT không chuẩn hóa được (không in raw để tránh PII)',
+        action: 'Không thể ghép bệnh nhân theo SĐT; để guestPhone = null',
       })
     }
 
@@ -957,7 +995,7 @@ function buildRawAppointments(
       legacyId,
       docId: hashId('appt', legacyId),
       guestName: cellText(getCell(row, 'Patient_Name', 'PatientName', 'GuestName')),
-      guestPhone: phone.phone,
+      guestPhone: phone.valid ? phone.phone : null,
       scheduledDate,
       scheduledSlot,
       notes: cellText(getCell(row, 'Notes', 'Note')),
@@ -1068,7 +1106,7 @@ function buildEncounters(
     }
 
     const statusRaw = normalizeName(cellText(getCell(row, 'Status', 'Trang_Thai')))
-    let status: EncounterPlan['status'] = 'in_progress'
+    let status: EncounterPlan['status'] = null
     if (statusRaw === 'completed' || statusRaw === 'done' || statusRaw === 'hoanthanh') {
       status = 'completed'
     } else if (statusRaw === 'cancelled' || statusRaw === 'canceled' || statusRaw === 'dahuy') {
@@ -1085,8 +1123,8 @@ function buildEncounters(
         legacyId,
         field: 'Status',
         issue: 'unknown_encounter_status',
-        detail: cellText(getCell(row, 'Status')),
-        action: 'Xác nhận trạng thái; tạm map in_progress',
+        detail: cellText(getCell(row, 'Status')) || '(trống)',
+        action: 'Xác nhận trạng thái trước khi import; để null, không tự map in_progress',
       })
     }
 
@@ -1352,10 +1390,11 @@ function buildEncounters(
 /* Khúc xạ                                                             */
 /* ------------------------------------------------------------------ */
 
-interface RefractionGroupPlan {
+interface RefractionDocPlan {
   doc: PlannedDoc
   legacyId: string
-  rowCount: number
+  recordType: 'old' | 'objective' | 'final'
+  encounterLegacyId: string
 }
 
 interface AddAudit {
@@ -1443,32 +1482,81 @@ function eyeRx(
   return { sph, cyl, axis }
 }
 
+function emptyEye(): { sph: number | null; cyl: number | null; axis: number | null } {
+  return { sph: null, cyl: null, axis: null }
+}
+
+function emptyOldRx(): Record<string, unknown> {
+  return {
+    od: emptyEye(),
+    os: emptyEye(),
+    addOd: null,
+    addOs: null,
+    pd: null,
+    pdNear: null,
+  }
+}
+
+function emptyFinalRx(): Record<string, unknown> {
+  return {
+    od: emptyEye(),
+    os: emptyEye(),
+    addOd: null,
+    addOs: null,
+    pdFar: null,
+    pdNear: null,
+    vaOd: '',
+    vaOs: '',
+    prism: null,
+  }
+}
+
+function mapRecordType(value: Cell): 'old' | 'objective' | 'final' | null {
+  const key = normKey(cellText(value))
+  if (key === 'oldrx') return 'old'
+  if (key === 'finalrx') return 'final'
+  if (key === 'objective') return 'objective'
+  return null
+}
+
+/**
+ * migrate-002: MỖI DÒNG nguồn Refractions = 1 document riêng (7 dòng → 7 doc).
+ * Doc chỉ chứa đúng tầng khúc xạ của dòng đó (`recordType`), không trộn 3 tầng.
+ * Doc ID lấy từ ID dòng nếu nguồn có; nếu không thì encounter legacy + tầng +
+ * chỉ số dòng (idempotent khi chạy lại cùng file nguồn).
+ */
 function buildRefractions(
   table: Table | null,
   encounters: EncounterPlan[],
   asOfTs: string,
   exceptions: ExceptionRow[],
 ): {
-  groups: RefractionGroupPlan[]
+  docs: RefractionDocPlan[]
   finalVaByEncounter: Map<string, { od: string; os: string }>
   vaInferred: number
   addAudit: AddAudit[]
 } {
   const finalVaByEncounter = new Map<string, { od: string; os: string }>()
   if (!table) {
-    return { groups: [], finalVaByEncounter, vaInferred: 0, addAudit: [] }
+    return { docs: [], finalVaByEncounter, vaInferred: 0, addAudit: [] }
   }
 
   const encounterByLegacy = new Map(
     encounters.map((encounter) => [encounter.legacyId, encounter]),
   )
-  const byEncounter = new Map<string, Record<string, Cell>[]>()
-  for (const row of table.rows) {
-    const legacyId = cellText(getCell(row, 'Encounter_ID', 'EncounterId'))
-    if (!legacyId) {
+  const hasAddOd = hasColumn(table, 'ADD_OD')
+  const hasAddOs = hasColumn(table, 'ADD_OS')
+  const docs: RefractionDocPlan[] = []
+  let vaInferred = 0
+  const addAudit: AddAudit[] = []
+
+  for (const [index, row] of table.rows.entries()) {
+    const rowNumber = index + 1
+    const encounterLegacyId = cellText(getCell(row, 'Encounter_ID', 'EncounterId'))
+    if (!encounterLegacyId) {
       exceptions.push({
         collection: 'refractions',
-        legacyId: '(trống)',
+        legacyId: `(dòng ${rowNumber})`,
         field: 'Encounter_ID',
         issue: 'missing_legacy_id',
         detail: 'Dòng Refractions không có Encounter_ID',
@@ -1476,255 +1564,164 @@ function buildRefractions(
       })
       continue
     }
-    const list = byEncounter.get(legacyId) ?? []
-    list.push(row)
-    byEncounter.set(legacyId, list)
-  }
 
-  const groups: RefractionGroupPlan[] = []
-  let vaInferred = 0
-  const addAudit: AddAudit[] = []
-  for (const [legacyId, rows] of byEncounter) {
-    const encounter = encounterByLegacy.get(legacyId)
+    const encounter = encounterByLegacy.get(encounterLegacyId)
     if (!encounter) {
       exceptions.push({
         collection: 'refractions',
-        legacyId,
+        legacyId: `${encounterLegacyId}#dòng-${rowNumber}`,
         field: 'Encounter_ID',
         issue: 'refraction_orphan_encounter',
-        detail: `Không tìm thấy encounter ${legacyId}`,
+        detail: `Không tìm thấy encounter ${encounterLegacyId}`,
         action: 'Ghép encounter hoặc loại khỏi import sau khi duyệt',
       })
       continue
     }
 
-    let oldRx = {
-      od: { sph: null as number | null, cyl: null as number | null, axis: null as number | null },
-      os: { sph: null as number | null, cyl: null as number | null, axis: null as number | null },
-      addOd: null as number | null,
-      addOs: null as number | null,
-      pd: null as number | null,
-      pdNear: null as number | null,
-    }
-    let finalRx = {
-      od: { sph: null as number | null, cyl: null as number | null, axis: null as number | null },
-      os: { sph: null as number | null, cyl: null as number | null, axis: null as number | null },
-      addOd: null as number | null,
-      addOs: null as number | null,
-      pdFar: null as number | null,
-      pdNear: null as number | null,
-      vaOd: '',
-      vaOs: '',
-      prism: null as null,
-    }
-    let objective: Record<string, unknown> | null = null
-    let lensType: string | null = null
-    let instructions = ''
-    let lastTimestamp = asOfTs
-    let sawFinal = false
-    let sawOld = false
-    let sawObjective = false
-    const vaFlags: string[] = []
-    const rawVa: Record<string, string> = {}
-
-    const hasAddOd = hasColumn(table, 'ADD_OD')
-    const hasAddOs = hasColumn(table, 'ADD_OS')
-
-    for (const row of rows) {
-      const recordTypeRaw = cellText(
-        getCell(row, 'Record_Type', 'RecordType', 'Type'),
-      )
-      const recordType = normKey(recordTypeRaw)
-      const rowLensType = mapLensType(getCell(row, 'Lens_Type', 'LensType'))
-      if (rowLensType) lensType = rowLensType
-      const rowInstructions = cellText(
-        getCell(row, 'Instructions', 'Instruction', 'Note'),
-      )
-      if (rowInstructions) instructions = rowInstructions
-      lastTimestamp = isoTimestamp(
-        getCell(row, 'Timestamp', 'Updated_At', 'UpdatedAt'),
-        lastTimestamp,
-      )
-
-      const addRaw = hasAddOd || hasAddOs
-        ? `ADD_OD=${cellText(getCell(row, 'ADD_OD'))}; ADD_OS=${cellText(
-            getCell(row, 'ADD_OS'),
-          )}`
-        : cellText(getCell(row, 'ADD'))
-      const addExceptionCount = exceptions.length
-      const addPair = hasAddOd || hasAddOs
-        ? {
-            addOd: parseAddValue(
-              getCell(row, 'ADD_OD'),
-              legacyId,
-              'ADD_OD',
-              exceptions,
-            ).addOd,
-            addOs: parseAddValue(
-              getCell(row, 'ADD_OS'),
-              legacyId,
-              'ADD_OS',
-              exceptions,
-            ).addOs,
-          }
-        : parseAddValue(getCell(row, 'ADD'), legacyId, 'ADD', exceptions)
-
-      const addNote =
-        exceptions.length > addExceptionCount
-          ? 'exception — cần tách tay'
-          : addPair.addOd === null
-            ? 'rỗng/0 → null hai mắt'
-            : `map addOd=addOs=${addPair.addOd}`
-      addAudit.push({
-        legacyId,
-        recordType: recordTypeRaw || '(trống)',
-        raw: addRaw || '(rỗng)',
-        addOd: addPair.addOd,
-        addOs: addPair.addOs,
-        note: addNote,
+    const recordTypeRaw = cellText(getCell(row, 'Record_Type', 'RecordType', 'Type'))
+    const recordType = mapRecordType(getCell(row, 'Record_Type', 'RecordType', 'Type'))
+    if (!recordType) {
+      exceptions.push({
+        collection: 'refractions',
+        legacyId: `${encounterLegacyId}#dòng-${rowNumber}`,
+        field: 'Record_Type',
+        issue: 'unknown_refraction_record_type',
+        detail: recordTypeRaw || '(trống)',
+        action: 'Bổ sung/ánh xạ Record_Type trước khi import',
       })
-
-      if (recordType === 'oldrx') {
-        if (sawOld) {
-          exceptions.push({
-            collection: 'refractions',
-            legacyId,
-            field: 'Record_Type',
-            issue: 'multiple_old_rx_rows',
-            detail: 'Nhiều dòng Old_Rx cho cùng encounter; dùng dòng đầu',
-            action: 'Bác sĩ xác nhận dòng đúng',
-          })
-          continue
-        }
-        sawOld = true
-        oldRx = {
-          od: eyeRx(row, 'OD', legacyId, exceptions),
-          os: eyeRx(row, 'OS', legacyId, exceptions),
-          addOd: addPair.addOd,
-          addOs: addPair.addOs,
-          pd: parseNumber(getCell(row, 'PD')),
-          pdNear: null,
-        }
-      } else if (recordType === 'finalrx') {
-        if (sawFinal) {
-          exceptions.push({
-            collection: 'refractions',
-            legacyId,
-            field: 'Record_Type',
-            issue: 'multiple_final_rx_rows',
-            detail: 'Nhiều dòng Final_Rx cho cùng encounter; dùng dòng đầu',
-            action: 'Bác sĩ xác nhận dòng đúng',
-          })
-          continue
-        }
-        sawFinal = true
-
-        const vaOd = recoverVa(
-          getCell(row, 'VA_OD'),
-          'finalRx.vaOd',
-          legacyId,
-          exceptions,
-        )
-        const vaOs = recoverVa(
-          getCell(row, 'VA_OS'),
-          'finalRx.vaOs',
-          legacyId,
-          exceptions,
-        )
-        if (vaOd.inferred) {
-          vaInferred += 1
-          vaFlags.push('va_inferred_from_date')
-          if (vaOd.raw) rawVa['finalRx.vaOd'] = vaOd.raw
-        }
-        if (vaOs.inferred) {
-          vaInferred += 1
-          vaFlags.push('va_inferred_from_date')
-          if (vaOs.raw) rawVa['finalRx.vaOs'] = vaOs.raw
-        }
-        finalVaByEncounter.set(legacyId, { od: vaOd.value, os: vaOs.value })
-
-        finalRx = {
-          od: eyeRx(row, 'OD', legacyId, exceptions),
-          os: eyeRx(row, 'OS', legacyId, exceptions),
-          addOd: addPair.addOd,
-          addOs: addPair.addOs,
-          pdFar: parseNumber(getCell(row, 'PD')),
-          pdNear: null,
-          vaOd: vaOd.value,
-          vaOs: vaOs.value,
-          prism: null,
-        }
-      } else if (recordType === 'objective') {
-        if (sawObjective) {
-          exceptions.push({
-            collection: 'refractions',
-            legacyId,
-            field: 'Record_Type',
-            issue: 'multiple_objective_rows',
-            detail: 'Nhiều dòng Objective cho cùng encounter; dùng dòng đầu',
-            action: 'Bác sĩ xác nhận dòng đúng',
-          })
-          continue
-        }
-        sawObjective = true
-        objective = {
-          method: 'other',
-          od: eyeRx(row, 'OD', legacyId, exceptions),
-          os: eyeRx(row, 'OS', legacyId, exceptions),
-        }
-      } else {
-        exceptions.push({
-          collection: 'refractions',
-          legacyId,
-          field: 'Record_Type',
-          issue: 'unknown_refraction_record_type',
-          detail: cellText(getCell(row, 'Record_Type')),
-          action: 'Bổ sung/ánh xạ Record_Type trước khi import',
-        })
-      }
+      continue
     }
 
+    const rowLegacyId = cellText(getCell(row, 'Refraction_ID', 'Record_ID', 'ID'))
+    const legacyId =
+      rowLegacyId || `${encounterLegacyId}#${recordType}#${rowNumber}`
+    const docKey = rowLegacyId
+      ? `id:${rowLegacyId}`
+      : `${encounterLegacyId}#${recordType}#${rowNumber}`
+
+    const lensType = mapLensType(getCell(row, 'Lens_Type', 'LensType'))
     if (!lensType) {
-      lensType = 'SV_Glasses'
       exceptions.push({
         collection: 'refractions',
         legacyId,
         field: 'Lens_Type',
-        issue: 'lens_type_missing_defaulted',
-        detail: 'Nguồn không có Lens_Type; tạm map SV_Glasses',
-        action: 'Bác sĩ xác nhận loại tròng trước khi import',
+        issue: 'lens_type_missing',
+        detail: `Tầng ${recordType} không có Lens_Type; để null, không tự map SV_Glasses`,
+        action: 'Bác sĩ xác nhận loại tròng nếu tầng này cần; không tự điền',
       })
+    }
+
+    const instructions = cellText(getCell(row, 'Instructions', 'Instruction', 'Note'))
+    const rowTimestamp = isoTimestamp(
+      getCell(row, 'Timestamp', 'Updated_At', 'UpdatedAt'),
+      asOfTs,
+    )
+
+    const addRaw = hasAddOd || hasAddOs
+      ? `ADD_OD=${cellText(getCell(row, 'ADD_OD'))}; ADD_OS=${cellText(
+          getCell(row, 'ADD_OS'),
+        )}`
+      : cellText(getCell(row, 'ADD'))
+    const addExceptionCount = exceptions.length
+    const addPair = hasAddOd || hasAddOs
+      ? {
+          addOd: parseAddValue(getCell(row, 'ADD_OD'), legacyId, 'ADD_OD', exceptions).addOd,
+          addOs: parseAddValue(getCell(row, 'ADD_OS'), legacyId, 'ADD_OS', exceptions).addOs,
+        }
+      : parseAddValue(getCell(row, 'ADD'), legacyId, 'ADD', exceptions)
+    const addNote =
+      exceptions.length > addExceptionCount
+        ? 'exception — cần tách tay'
+        : addPair.addOd === null
+          ? 'rỗng/0 → null hai mắt'
+          : `map addOd=addOs=${addPair.addOd}`
+    addAudit.push({
+      legacyId,
+      recordType: recordTypeRaw || '(trống)',
+      raw: addRaw || '(rỗng)',
+      addOd: addPair.addOd,
+      addOs: addPair.addOs,
+      note: addNote,
+    })
+
+    let oldRx = emptyOldRx()
+    let finalRx = emptyFinalRx()
+    let objective: Record<string, unknown> | null = null
+    const flags: string[] = []
+    const rawVa: Record<string, string> = {}
+
+    if (recordType === 'old') {
+      oldRx = {
+        od: eyeRx(row, 'OD', legacyId, exceptions),
+        os: eyeRx(row, 'OS', legacyId, exceptions),
+        addOd: addPair.addOd,
+        addOs: addPair.addOs,
+        pd: parseNumber(getCell(row, 'PD')),
+        pdNear: null,
+      }
+    } else if (recordType === 'final') {
+      const vaOd = recoverVa(getCell(row, 'VA_OD'), 'finalRx.vaOd', legacyId, exceptions)
+      const vaOs = recoverVa(getCell(row, 'VA_OS'), 'finalRx.vaOs', legacyId, exceptions)
+      if (vaOd.inferred) {
+        vaInferred += 1
+        flags.push('va_inferred_from_date')
+        if (vaOd.raw) rawVa['finalRx.vaOd'] = vaOd.raw
+      }
+      if (vaOs.inferred) {
+        vaInferred += 1
+        flags.push('va_inferred_from_date')
+        if (vaOs.raw) rawVa['finalRx.vaOs'] = vaOs.raw
+      }
+      finalVaByEncounter.set(encounterLegacyId, { od: vaOd.value, os: vaOs.value })
+      finalRx = {
+        od: eyeRx(row, 'OD', legacyId, exceptions),
+        os: eyeRx(row, 'OS', legacyId, exceptions),
+        addOd: addPair.addOd,
+        addOs: addPair.addOs,
+        pdFar: parseNumber(getCell(row, 'PD')),
+        pdNear: null,
+        vaOd: vaOd.value,
+        vaOs: vaOs.value,
+        prism: null,
+      }
+    } else {
+      objective = {
+        method: 'other',
+        od: eyeRx(row, 'OD', legacyId, exceptions),
+        os: eyeRx(row, 'OS', legacyId, exceptions),
+      }
     }
 
     const data: Record<string, unknown> = {
       encounterId: encounter.doc.id,
       patientId: encounter.patientId,
       visitDate: encounter.visitDate,
+      recordType,
       version: 1,
       oldRx,
       objective,
       finalRx,
       lensType,
+      lensTypeNote: '',
+      contactLensSpec: null,
       instructions,
       optometristUid: 'migration',
-      createdAt: lastTimestamp,
-      updatedAt: lastTimestamp,
+      createdAt: rowTimestamp,
+      updatedAt: rowTimestamp,
       updatedBy: 'migration',
     }
-    if (vaFlags.length > 0) data.dataQualityFlags = Array.from(new Set(vaFlags))
+    if (flags.length > 0) data.dataQualityFlags = Array.from(new Set(flags))
     if (Object.keys(rawVa).length > 0) data.legacyRawVa = rawVa
 
-    const doc: PlannedDoc = {
-      collection: 'refractions',
-      id: encounter.doc.id,
+    docs.push({
+      doc: { collection: 'refractions', id: hashId('rx', docKey), legacyId, data },
       legacyId,
-      data,
-    }
-
-    groups.push({ doc, legacyId, rowCount: rows.length })
+      recordType,
+      encounterLegacyId,
+    })
   }
 
-  return { groups, finalVaByEncounter, vaInferred, addAudit }
+  return { docs, finalVaByEncounter, vaInferred, addAudit }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1855,7 +1852,7 @@ function buildPrescriptions(
         dosage: split.dosage,
         frequency: split.frequency,
         durationDays: parseDurationDays(usage),
-        quantity: quantity ?? 0,
+        quantity,
         unit: medicine?.unit ?? '',
         instruction: usage,
       }
@@ -2033,7 +2030,7 @@ function writeReport(
   ).length
 
   const lines: string[] = []
-  lines.push('# Migration dry-run report — migrate-001')
+  lines.push('# Migration dry-run report — migrate-002')
   lines.push('')
   lines.push(`- Thời điểm: ${new Date().toISOString()}`)
   lines.push(`- Nguồn: ${args.sourceLabel}`)
@@ -2054,6 +2051,38 @@ function writeReport(
     )
   }
   lines.push('')
+  lines.push(`## Delta so với migrate-001 (\`${BASELINE_MIGRATE_001.commit}\`)`)
+  lines.push('')
+  lines.push('| Hạng mục | migrate-001 | migrate-002 | Δ |')
+  lines.push('|---|---:|---:|---:|')
+  const deltaRows: Array<[string, number, number]> = [
+    ['patients', BASELINE_MIGRATE_001.patients, stats.docs.filter((d) => d.collection === 'patients').length],
+    ['encounters', BASELINE_MIGRATE_001.encounters, stats.docs.filter((d) => d.collection === 'encounters').length],
+    ['refractions (doc)', BASELINE_MIGRATE_001.refractions, stats.refractionDocCount],
+    ['medicines', BASELINE_MIGRATE_001.medicines, stats.medicines.length],
+    ['prescription groups', BASELINE_MIGRATE_001.prescriptionGroups, stats.prescriptionGroupCount],
+    ['appointments', BASELINE_MIGRATE_001.appointments, stats.appointmentCount],
+    ['slot_counters', BASELINE_MIGRATE_001.slotCounters, stats.slotCounterCount],
+    ['exceptions', BASELINE_MIGRATE_001.exceptions, stats.exceptions.length],
+    [
+      'appointment ghép tên+SĐT',
+      BASELINE_MIGRATE_001.appointmentMatchedByNamePhone,
+      stats.appointmentMatchedByNamePhone,
+    ],
+    [
+      'appointment patientId=null',
+      BASELINE_MIGRATE_001.appointmentNull,
+      stats.appointmentsWithoutPatientLink,
+    ],
+    ['VA khôi phục từ Date', BASELINE_MIGRATE_001.vaInferred, stats.vaInferred],
+  ]
+  for (const [label, before, after] of deltaRows) {
+    const delta = after - before
+    lines.push(
+      `| ${markdownSafe(label)} | ${before} | ${after} | ${delta > 0 ? '+' : ''}${delta} |`,
+    )
+  }
+  lines.push('')
   lines.push('## Đối chiếu kỳ vọng')
   lines.push('')
   lines.push(
@@ -2064,17 +2093,17 @@ function writeReport(
     }/61; Prescription groups: ${stats.prescriptionGroupCount}/2.`,
   )
   lines.push(
-    `- Refractions: 7 dòng nguồn được xử lý thành ${stats.refractionDocCount} document ` +
-      '(schema 1-1 theo encounter, nên 3 cặp Old/Objective/Final của cùng encounter gộp vào 1 doc).',
+    `- Refractions: ${stats.refractionRowCount} dòng nguồn -> ${stats.refractionDocCount} document ` +
+      '(migrate-002: mỗi dòng nguồn = 1 doc, không gộp theo encounter; doc id = legacy row id hoặc encounter+tầng+chỉ số dòng).',
   )
   lines.push(
     `- Appointments: ${stats.appointmentCount} doc; slot_counters: ${stats.slotCounterCount} ` +
       '(chỉ tính lịch tương lai còn hiệu lực; toàn bộ lịch nguồn là quá khứ).',
   )
   lines.push(
-    `- Appointments không có Patient_ID: ${stats.appointmentsWithoutPatientLink}/${
-      stats.appointmentCount
-    } — giữ patientId = null, không suy đoán từ tên/SĐT.`,
+    `- Ghép bệnh nhân theo tên không dấu + SĐT chuẩn hóa: ${stats.appointmentMatchedByNamePhone} khớp duy nhất; ` +
+      `${stats.appointmentPatientAmbiguous} mơ hồ; ${stats.appointmentPatientNotFound} không khớp. ` +
+      `patientId=null: ${stats.appointmentsWithoutPatientLink}.`,
   )
   lines.push(
     `- Lịch nghỉ: ${stats.holidaysFuture.length} ngày tương lai; ${stats.holidaysPastSkipped} ngày quá khứ bỏ qua.`,
@@ -2089,6 +2118,68 @@ function writeReport(
     `- Khám thực thể: ${otherFindingsFilled}/${encounterDocs.length} encounter có Physical_Examination trong exam.otherFindings (max ${otherFindingsMax} ký tự); 9 bộ phận cấu trúc để "".`,
   )
   lines.push(`- Encounter in_progress: ${inProgressCount} (ca Examining sáng 6/12).`)
+  lines.push('')
+  lines.push('## Lịch hẹn — ghép theo tên + SĐT')
+  lines.push('')
+  lines.push('| Legacy Appointment ID | Kết quả | patientId (doc id) |')
+  lines.push('|---|---|---|')
+  for (const appointment of stats.appointmentMatches) {
+    lines.push(
+      `| ${markdownSafe(appointment.legacyId)} | ${appointment.patientMatch} | ${
+        appointment.patientMatch === 'matched'
+          ? String(appointment.doc.data.patientId)
+          : 'null'
+      } |`,
+    )
+  }
+  lines.push('')
+  lines.push('## dataQualityFlags đã gắn')
+  lines.push('')
+  if (stats.dataQualityFlagUsage.length === 0) {
+    lines.push('Không có cờ nào.')
+  } else {
+    lines.push('| Collection | Cờ | Số doc |')
+    lines.push('|---|---|---:|')
+    for (const item of stats.dataQualityFlagUsage) {
+      lines.push(`| ${item.collection} | ${item.flag} | ${item.docs} |`)
+    }
+  }
+  lines.push('')
+  lines.push('## Đã đổi từ "tự điền" sang "null + exception"')
+  lines.push('')
+  lines.push(
+    `- Lens_Type thiếu: trước đây map SV_Glasses; nay lensType = null + \`lens_type_missing\` (${countRows(
+      stats.exceptions,
+      'lens_type_missing',
+    )} doc).`,
+  )
+  lines.push(
+    `- SĐT bẩn không chuẩn hóa được: trước để chuỗi rỗng; nay null + \`invalid_phone\` (${countRows(
+      stats.exceptions,
+      'invalid_phone',
+    )} ca).`,
+  )
+  lines.push(
+    `- Giới tính không nhận diện/trống: trước map O; nay null + \`unknown_gender\` (${countRows(
+      stats.exceptions,
+      'unknown_gender',
+    )} ca).`,
+  )
+  lines.push(
+    `- Trạng thái encounter lạ: trước map in_progress; nay null + \`unknown_encounter_status\` (${countRows(
+      stats.exceptions,
+      'unknown_encounter_status',
+    )} ca).`,
+  )
+  lines.push(
+    `- Quantity thiếu: trước điền 0; nay null + \`invalid_quantity\` (${countRows(
+      stats.exceptions,
+      'invalid_quantity',
+    )} ca).`,
+  )
+  lines.push(
+    '- Guardian thiếu và trùng tên+DOB: vốn đã để null/giữ nguyên cả hồ sơ + exception, không đổi hành vi.',
+  )
   lines.push('')
   lines.push('## ADD — đối chiếu 100% dòng Refractions')
   lines.push('')
@@ -2151,7 +2242,10 @@ function writeReport(
     '- Plan dry-run dùng chuỗi ISO cho mốc thời gian; lớp ghi thật (task sau) phải convert sang Firestore Timestamp.',
   )
   lines.push(
-    '- `dataQualityFlags` + `legacyRawVa` là field audit bổ sung ngoài interface TypeScript (Rules hiện không chặn); cần giữ khi ghi thật.',
+    '- `dataQualityFlags` + `legacyRawVa` đã có trong interface TypeScript + validator; Rules chặn 2 field này trong share_tokens.payload.',
+  )
+  lines.push(
+    '- Doc refractions migrate-002 dùng id riêng (không trùng encounterId) và lensType có thể null; Rules/app hiện vẫn giả định 1-1 theo encounter nên cần chốt trước khi ghi thật.',
   )
   lines.push('')
   writeFileSync(path, `${lines.join('\n')}\n`, 'utf8')
@@ -2261,8 +2355,17 @@ async function main(): Promise<void> {
   const { encounters, appointmentLinks } = encounterResult
 
   // Chốt trạng thái + liên kết appointment sau khi biết tất cả encounter.
+  // migrate-002: ghép bệnh nhân theo tên không dấu + SĐT đã chuẩn hóa,
+  // CHỈ khi khớp duy nhất 1 hồ sơ. Nhiều/không khớp → patientId = null + exception.
+  const patientsByPhoneAndName = new Map<string, PatientPlan[]>()
+  for (const patient of patients) {
+    if (!patient.phone || !patient.fullName) continue
+    const key = `${patient.phone}#${normalizeName(patient.fullName)}`
+    const list = patientsByPhoneAndName.get(key) ?? []
+    list.push(patient)
+    patientsByPhoneAndName.set(key, list)
+  }
   const appointmentPlans: AppointmentPlan[] = []
-  const appointmentsWithoutPatientLink = appointments.length
   for (const raw of appointments) {
     const links = appointmentLinks.get(raw.legacyId) ?? []
     const link = links.length === 1 ? links[0] : null
@@ -2287,6 +2390,44 @@ async function main(): Promise<void> {
       })
     }
 
+    // Ghép bệnh nhân: tên không dấu + SĐT chuẩn hóa, chỉ nhận khớp duy nhất.
+    let patientMatch: AppointmentPlan['patientMatch'] = 'not_found'
+    let patientId: string | null = null
+    const matchKey =
+      raw.guestPhone && raw.guestName
+        ? `${raw.guestPhone}#${normalizeName(raw.guestName)}`
+        : null
+    const candidates = matchKey
+      ? (patientsByPhoneAndName.get(matchKey) ?? [])
+      : []
+    const flags: string[] = []
+    if (candidates.length === 1) {
+      patientMatch = 'matched'
+      patientId = candidates[0].doc.id
+      flags.push('appointment_matched_by_name_phone')
+    } else if (candidates.length > 1) {
+      patientMatch = 'ambiguous'
+      exceptions.push({
+        collection: 'appointments',
+        legacyId: raw.legacyId,
+        field: 'patientId',
+        issue: 'appointment_patient_ambiguous',
+        detail: `${candidates.length} hồ sơ cùng tên không dấu + SĐT`,
+        action: 'Bác sĩ chọn hồ sơ đúng; để patientId = null, không tự chọn',
+      })
+    } else {
+      exceptions.push({
+        collection: 'appointments',
+        legacyId: raw.legacyId,
+        field: 'patientId',
+        issue: 'appointment_patient_not_found',
+        detail: raw.guestPhone
+          ? 'Không khớp duy nhất tên không dấu + SĐT'
+          : 'Thiếu/không chuẩn hóa được SĐT để ghép',
+        action: 'Bác sĩ ghép tay; để patientId = null',
+      })
+    }
+
     let status: 'booked' | 'checked_in' | 'completed' | 'cancelled' | 'no_show' = 'booked'
     if (link) {
       const encounter = encounters.find((item) => item.doc.id === link)
@@ -2299,33 +2440,37 @@ async function main(): Promise<void> {
       `${raw.scheduledDate}T${raw.scheduledSlot}:00+07:00`,
     ).toISOString()
 
+    const appointmentData: Record<string, unknown> = {
+      guestName: raw.guestName,
+      guestPhone: raw.guestPhone,
+      guestDob: null,
+      scheduledDate: raw.scheduledDate,
+      scheduledSlot: raw.scheduledSlot,
+      slotStartAt,
+      notes: raw.notes,
+      status,
+      bookedByUid: 'migration',
+      patientId,
+      encounterId: link,
+      cancelledAt: status === 'cancelled' ? asOfTs : null,
+      cancelledBy: status === 'cancelled' ? 'migration' : null,
+      createdAt: raw.createdAt,
+      updatedAt: raw.createdAt,
+    }
+    if (flags.length > 0) appointmentData.dataQualityFlags = flags
+
     appointmentPlans.push({
       doc: {
         collection: 'appointments',
         id: raw.docId,
         legacyId: raw.legacyId,
-        data: {
-          guestName: raw.guestName,
-          guestPhone: raw.guestPhone,
-          guestDob: null,
-          scheduledDate: raw.scheduledDate,
-          scheduledSlot: raw.scheduledSlot,
-          slotStartAt,
-          notes: raw.notes,
-          status,
-          bookedByUid: 'migration',
-          patientId: null,
-          encounterId: link,
-          cancelledAt: status === 'cancelled' ? asOfTs : null,
-          cancelledBy: status === 'cancelled' ? 'migration' : null,
-          createdAt: raw.createdAt,
-          updatedAt: raw.createdAt,
-        },
+        data: appointmentData,
       },
       legacyId: raw.legacyId,
       scheduledDate: raw.scheduledDate,
       scheduledSlot: raw.scheduledSlot,
       encounterIds: links,
+      patientMatch,
     })
   }
 
@@ -2371,7 +2516,7 @@ async function main(): Promise<void> {
     ...patients.map((item) => item.doc),
     ...appointmentPlans.map((item) => item.doc),
     ...encounters.map((item) => item.doc),
-    ...refractions.groups.map((item) => item.doc),
+    ...refractions.docs.map((item) => item.doc),
     ...medicines.map((item) => item.doc),
     ...prescriptions.groups,
     ...slotCounters,
@@ -2392,8 +2537,8 @@ async function main(): Promise<void> {
       fail(`Encounter ${encounter.legacyId} trỏ patient không tồn tại`)
     }
   }
-  for (const refraction of refractions.groups) {
-    if (!encounterIds.has(refraction.doc.id)) {
+  for (const refraction of refractions.docs) {
+    if (!encounterIds.has(String(refraction.doc.data.encounterId))) {
       fail(`Refraction ${refraction.legacyId} trỏ encounter không tồn tại`)
     }
   }
@@ -2409,6 +2554,44 @@ async function main(): Promise<void> {
       !medicine.unit || !medicine.defaultDosage || !medicine.defaultFrequency,
   ).length
 
+  const appointmentMatchedByNamePhone = appointmentPlans.filter(
+    (item) => item.patientMatch === 'matched',
+  ).length
+  const appointmentPatientAmbiguous = appointmentPlans.filter(
+    (item) => item.patientMatch === 'ambiguous',
+  ).length
+  const appointmentPatientNotFound = appointmentPlans.filter(
+    (item) => item.patientMatch === 'not_found',
+  ).length
+  const appointmentsWithoutPatientLink =
+    appointmentPatientAmbiguous + appointmentPatientNotFound
+
+  const flagUsage = new Map<string, { collection: string; flag: string; docs: number }>()
+  for (const doc of allDocs) {
+    const flags = doc.data.dataQualityFlags
+    if (!Array.isArray(flags)) continue
+    for (const flag of flags) {
+      const key = `${doc.collection}|${String(flag)}`
+      const item = flagUsage.get(key) ?? {
+        collection: doc.collection,
+        flag: String(flag),
+        docs: 0,
+      }
+      item.docs += 1
+      flagUsage.set(key, item)
+    }
+  }
+  const dataQualityFlagUsage = [...flagUsage.values()].sort((a, b) =>
+    a.collection === b.collection
+      ? a.flag.localeCompare(b.flag)
+      : a.collection.localeCompare(b.collection),
+  )
+  for (const item of dataQualityFlagUsage) {
+    if (!KNOWN_DATA_QUALITY_FLAGS.includes(item.flag as never)) {
+      fail(`Cờ dataQualityFlags chưa khai báo: ${item.flag}`)
+    }
+  }
+
   const stats: RunStats = {
     sourceRows: {
       patients: patientsTable!.rows.length,
@@ -2422,7 +2605,7 @@ async function main(): Promise<void> {
     exceptions,
     medicines,
     refractionRowCount: refractionsTable?.rows.length ?? 0,
-    refractionDocCount: refractions.groups.length,
+    refractionDocCount: refractions.docs.length,
     prescriptionGroupCount: prescriptions.groups.length,
     appointmentCount: appointmentPlans.length,
     slotCounterCount: slotCounters.length,
@@ -2434,6 +2617,11 @@ async function main(): Promise<void> {
     internalNoteCount: encounterResult.internalNoteCount,
     bcvaFromFinalRxCount: encounterResult.bcvaFromFinalRxCount,
     appointmentsWithoutPatientLink,
+    appointmentMatches: appointmentPlans,
+    appointmentMatchedByNamePhone,
+    appointmentPatientAmbiguous,
+    appointmentPatientNotFound,
+    dataQualityFlagUsage,
   }
 
   const fingerprint = planFingerprint(allDocs)
@@ -2471,7 +2659,7 @@ async function main(): Promise<void> {
         label: 'refractions (dòng nguồn / doc)',
         source: refractionsTable?.rows.length ?? 0,
         expected: EXPECTED.refractionRows,
-        docs: refractions.groups.length,
+        docs: refractions.docs.length,
       },
       {
         label: 'medicines',
@@ -2504,7 +2692,7 @@ async function main(): Promise<void> {
     `encounters: ${encounters.length} doc (nguồn ${encountersTable!.rows.length}, kỳ vọng 10)`,
   )
   console.log(
-    `refractions: ${refractions.groups.length} doc từ ${refractionsTable?.rows.length ?? 0} dòng (kỳ vọng 7 dòng)`,
+    `refractions: ${refractions.docs.length} doc từ ${refractionsTable?.rows.length ?? 0} dòng (kỳ vọng 7 dòng)`,
   )
   console.log(`medicines: ${medicines.length} doc (kỳ vọng 61)`)
   console.log(
@@ -2514,12 +2702,22 @@ async function main(): Promise<void> {
     `appointments: ${appointmentPlans.length} doc; slot_counters: ${slotCounters.length}`,
   )
   console.log(
+    `appointment ghép tên+SĐT: ${appointmentMatchedByNamePhone} khớp; ` +
+      `${appointmentPatientAmbiguous} mơ hồ; ${appointmentPatientNotFound} không khớp; ` +
+      `patientId=null: ${appointmentsWithoutPatientLink}`,
+  )
+  console.log(
     `holidays tương lai: ${holidays.future.length}; holidays quá khứ bỏ qua: ${holidays.pastSkipped}`,
   )
   console.log(
     `VA khôi phục từ Date: ${stats.vaInferred}; VA mơ hồ: ${stats.vaAmbiguous}`,
   )
   console.log(`ADD đối chiếu: ${stats.addAudit.length} dòng Refractions`)
+  console.log(
+    `dataQualityFlags: ${stats.dataQualityFlagUsage
+      .map((item) => `${item.collection}.${item.flag}=${item.docs}`)
+      .join(', ') || '(không có)'}`,
+  )
   console.log(
     `thuốc NEEDS_REVIEW: ${medicineReviewCount}/61; cổng Pha 2 chặn: ${phase2BlockedCount}`,
   )

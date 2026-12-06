@@ -227,7 +227,7 @@ CI chạy các bước trên mỗi push `main`: https://github.com/drthe92/pk-ma
   `npm run seed:emulator` để seed đúng giá trị (Phòng khám Mắt Cầu Vồng ·
   `0973792103` · `BS CK1 Ngô Hữu Thế` · giờ mở cửa).
 
-## Migration từ Sheets (migrate-001 — dry-run)
+## Migration từ Sheets (migrate-002 — dry-run)
 
 Script `scripts/migrate-from-sheets.ts` đọc **file export đóng băng** (`.xlsx`
 hoặc thư mục CSV) và map sang schema Firestore. Task này **chỉ dry-run**:
@@ -245,16 +245,34 @@ npx tsx scripts/migrate-from-sheets.ts --dry-run \
 
 - Nguồn và đầu ra **tuyệt đối không đặt trong repo**; script tự từ chối nếu
   đường dẫn nằm trong repo. Không commit `.xlsx`, `.csv`, report hay PII.
-- Kết quả ngoài repo: `migration_dryrun_report.md` (đếm + exceptions, không
-  PII đầy đủ), `migration_exceptions.csv` (chi tiết để xử lý tay),
+- Kết quả ngoài repo: `migration_dryrun_report.md` (đếm + bảng delta so với
+  migrate-001 `f666612` + exceptions, không PII đầy đủ),
+  `migration_exceptions.csv` (chi tiết để xử lý tay),
   `medicines_mapping_review.csv` (Pha 1 rà `Default_Usage`).
 - Map: Patients → `patients` (opaque ID, giữ `legacyPatientId`, chuẩn hóa SĐT,
   `guardian = null` + exception nếu trẻ <72 tháng); Appointments →
   `appointments` + `slot_counters` (chỉ lịch tương lai); lịch nghỉ →
   `clinic_config/schedule.holidays` (chỉ ngày tương lai); Medicines →
   `medicines`; Encounters → `encounters` (ca `Examining` → `in_progress`);
-  Refractions → `refractions/{encounterId}`; Prescriptions gom nhóm
-  `prescriptions/{encounterId}`.
+  Prescriptions gom nhóm `prescriptions/{encounterId}`.
+- **Refractions (migrate-002):** mỗi dòng nguồn = **1 doc riêng** (7 dòng → 7
+  doc, không gộp theo `Encounter_ID`). Doc id lấy từ legacy row id nếu có, nếu
+  không thì `encounter legacy + tầng Rx (old/objective/final) + chỉ số dòng`;
+  mỗi doc giữ `encounterId` + `recordType`, BCVA/ADD map như migrate-001.
+- **Lịch hẹn thiếu `Patient_ID`:** ghép bệnh nhân theo tên không dấu
+  (`normalizeName`) + SĐT đã chuẩn hóa; CHỈ ghép khi khớp duy nhất 1 hồ sơ.
+  Khớp → gắn `dataQualityFlags: ['appointment_matched_by_name_phone']`; nhiều
+  hồ sơ/không khớp → `patientId = null` + exception
+  `appointment_patient_ambiguous` / `appointment_patient_not_found`.
+- **Không tự điền dữ liệu cũ thiếu/bẩn:** `Lens_Type`, SĐT bẩn, giới tính lạ,
+  trạng thái encounter lạ, quantity thiếu → để `null` + exception (không tự
+  map `SV_Glasses`/`O`/`in_progress`/`0`).
+- **2 field kiểm toán nội bộ trong schema:** `dataQualityFlags?: string[]` và
+  `legacyRawVa?: Record<string, string>` trên `Encounter`/`Refraction`
+  (`Appointment` chỉ có `dataQualityFlags`). Validator
+  `src/core/validators/dataQuality.ts` chỉ nhận cờ
+  `va_inferred_from_date`, `appointment_matched_by_name_phone`; Rules chặn 2
+  field này trong `share_tokens.payload`; không in lên A4, không hiện Portal.
 - VA bị Sheets đổi thành Date: khôi phục `X/10` khi khớp mẫu rõ ràng, gắn
   `dataQualityFlags: ['va_inferred_from_date']` + `legacyRawVa`; mơ hồ →
   `[Cần đối chiếu: <raw>]` + exception.
@@ -325,9 +343,11 @@ migrate giữ cả bản ghi test (không làm trong đợt này).
 
 - In thử PDF thật trên Chrome/máy in A4 để kiểm khổ giấy (môi trường dev hiện
   chưa có trình duyệt đồ họa), PWA.
-- Migration dữ liệu từ Sheets: **dry-run đã có** (`npm run migrate:dry-run`);
-  chờ user duyệt báo cáo trước khi viết import thật (giữ cả bản ghi test, ca
-  `Examining` → `in_progress`).
+- Migration dữ liệu từ Sheets: **dry-run migrate-002 đã có**
+  (`npm run migrate:dry-run`, 7 doc khúc xạ + ghép lịch theo tên/SĐT); chờ
+  user duyệt báo cáo trước khi viết import thật (giữ cả bản ghi test, ca
+  `Examining` → `in_progress`). Rules/app hiện vẫn giả định
+  `refractions/{encounterId}` 1-1 nên cần chốt trước khi ghi thật.
 - Project Firebase `pk-matcauvong-emr` đã tạo (Spark, chưa có web app /
   Firestore DB / billing) và config thật.
 - App Check, backup cron trên dell5468, deploy production.

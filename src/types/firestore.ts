@@ -113,6 +113,12 @@ export interface Appointment {
   bookedByUid: string
   patientId: string | null
   encounterId: string | null
+  /**
+   * Cờ kiểm toán dữ liệu migrate (chỉ nội bộ; KHÔNG vào share token/payload,
+   * KHÔNG in lên giấy, KHÔNG hiện trên Portal). Ví dụ:
+   * `appointment_matched_by_name_phone`.
+   */
+  dataQualityFlags?: string[]
   /** Chỉ có khi status = cancelled. */
   cancelledAt?: Timestamp | null
   cancelledBy?: string | null
@@ -279,6 +285,13 @@ export interface Encounter {
   createdAt: Timestamp
   updatedAt: Timestamp
   completedAt: Timestamp | null
+  /**
+   * Cờ kiểm toán dữ liệu migrate (chỉ nội bộ; KHÔNG vào share token/payload,
+   * KHÔNG in lên giấy, KHÔNG hiện trên Portal).
+   */
+  dataQualityFlags?: string[]
+  /** Giá trị VA gốc khi Sheets tự đổi ô thành Date (chỉ nội bộ). */
+  legacyRawVa?: Record<string, string>
 }
 
 /* ------------------------------------------------------------------ */
@@ -354,11 +367,16 @@ export type LensType =
   | 'Ortho_K'
   | 'Other'
 
-/** Document `refractions/{encounterId}` — quan hệ 1-1 với encounter. */
+/** Document `refractions/{refractionId}` — mỗi dòng nguồn migrate là một doc. */
 export interface Refraction {
   encounterId: string
   patientId: string
   visitDate: IsoDate
+  /**
+   * Tầng khúc xạ mà document này đại diện (migrate-002). App mới lưu 1 doc
+   * gộp 3 tầng nên trường này là tùy chọn; doc migrate cũ có thể chỉ có 1 tầng.
+   */
+  recordType?: 'old' | 'objective' | 'final'
   /** Optimistic locking mềm: khởi tạo 1, +1 mỗi lần lưu. */
   version: number
   oldRx: OldRefraction
@@ -375,6 +393,13 @@ export interface Refraction {
   createdAt: Timestamp
   updatedAt: Timestamp
   updatedBy: string
+  /**
+   * Cờ kiểm toán dữ liệu migrate (chỉ nội bộ; KHÔNG vào share token/payload,
+   * KHÔNG in lên giấy, KHÔNG hiện trên Portal).
+   */
+  dataQualityFlags?: string[]
+  /** Giá trị VA gốc khi Sheets tự đổi ô thành Date (chỉ nội bộ). */
+  legacyRawVa?: Record<string, string>
 }
 
 /* ------------------------------------------------------------------ */

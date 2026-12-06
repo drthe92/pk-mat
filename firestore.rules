@@ -459,11 +459,13 @@ service cloud.firestore {
 
     /* --------------------------- share tokens -------------------------- */
 
-    // Payload QR không được chứa PII nhạy cảm / ghi chú nội bộ.
+    // Payload QR không được chứa PII nhạy cảm / ghi chú nội bộ / field kiểm toán.
     function validSharePayload(payload) {
       return payload is map
         && !('internalDoctorNote' in payload)
         && !('doctorNote' in payload)
+        && !('dataQualityFlags' in payload)
+        && !('legacyRawVa' in payload)
         && payload.patient is map
         && !('phone' in payload.patient)
         && !('address' in payload.patient)
@@ -471,7 +473,9 @@ service cloud.firestore {
         && !('guardian' in payload.patient)
         && payload.encounter is map
         && !('internalDoctorNote' in payload.encounter)
-        && !('doctorNote' in payload.encounter);
+        && !('doctorNote' in payload.encounter)
+        && !('dataQualityFlags' in payload.encounter)
+        && !('legacyRawVa' in payload.encounter);
     }
 
     match /share_tokens/{tokenId} {

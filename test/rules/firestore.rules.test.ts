@@ -1383,6 +1383,34 @@ describe('lookup-001: share_tokens bổ sung cho Cổng tra cứu', () => {
     }
   })
 
+  it('payload chứa dataQualityFlags/legacyRawVa = deny', async () => {
+    const base = tokenData()
+    await assertFails(
+      setDoc(doc(staffDb(), 'share_tokens', 's'.repeat(43)), {
+        ...base,
+        payload: {
+          ...base.payload,
+          dataQualityFlags: ['va_inferred_from_date'],
+        },
+      }),
+    )
+    await assertFails(
+      setDoc(doc(staffDb(), 'share_tokens', 't'.repeat(43)), {
+        ...base,
+        payload: {
+          ...base.payload,
+          encounter: {
+            ...base.payload.encounter,
+            legacyRawVa: { ucOd: '2026-10-10T00:00:00.000Z' },
+          },
+        },
+      }),
+    )
+    await assertSucceeds(
+      setDoc(doc(staffDb(), 'share_tokens', 'u'.repeat(43)), base),
+    )
+  })
+
   it('payload internalDoctorNote ở cấp ngoài hoặc trong encounter = deny', async () => {
     const base = tokenData()
     await assertFails(
