@@ -120,19 +120,6 @@ export interface SlotCounter {
   updatedAt: Timestamp
 }
 
-/**
- * @deprecated Phần A đề xuất `slotAvailability/{YYYY-MM-DD}` với map counts.
- * Phần B đã chốt dùng `slot_counters`. Giữ kiểu này chỉ để đối chiếu/migrate.
- */
-export interface SlotAvailabilityDay {
-  date: IsoDate
-  counts: Record<IsoTime, number>
-  closedAllDay: boolean
-  closedSlots: IsoTime[]
-  lastApptId: string | null
-  updatedAt: Timestamp
-}
-
 /* ------------------------------------------------------------------ */
 /* Bệnh nhân                                                           */
 /* ------------------------------------------------------------------ */

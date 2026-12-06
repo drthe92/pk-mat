@@ -91,6 +91,7 @@ offline-tolerant không local-first · subdomain `pk.matcauvong.com` ·
 mọi giấy in A4 · QR 30 ngày (xem lượt đó + lịch sử tóm tắt) ·
 giữ cổng tra cứu tối thiểu · kho/bán hàng để Phase 2 ·
 khách tự hủy lịch trước giờ hẹn (chỉ chủ lịch; counter giảm đúng 1) ·
+bộ đếm slot chỉ dùng `slot_counters` (bỏ hẳn kiểu đếm theo ngày của Phần A) ·
 migrate giữ cả bản ghi test (không làm trong đợt này).
 
 ## Chưa có (cần làm ở bước sau)

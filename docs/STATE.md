@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-06 05:16 UTC (scaffold-002)
+Cập nhật: 2026-12-06 05:22 UTC (scaffold-003)
 
 ## Đã xong (scaffold Phase 1)
 
@@ -21,6 +21,11 @@ Cập nhật: 2026-12-06 05:16 UTC (scaffold-002)
   `getAfter` (chứng minh booked → cancelled trong cùng batch). Staff vẫn hủy
   mọi lúc; delete vẫn false.
 - Test Rules: 25/25 pass trên Emulator (10 test mới cho tự hủy + counter).
+- Bỏ hẳn bộ đếm slot theo ngày của Phần A (user chốt 2026-12-06 12:09): chỉ
+  dùng `slot_counters/{YYYY-MM-DD_HHmm}`. Đã xóa type deprecated
+  `SlotAvailabilityDay` trong `src/types/firestore.ts` và mọi tham chiếu trong
+  `firestore.rules`, test Rules, README, STATE; không còn tham chiếu ngoài tài
+  liệu thiết kế gốc.
 - Project Firebase `pk-matcauvong-emr` đã tạo xong (Spark, không Analytics,
   chưa thêm web app / Firestore / billing); `.env.example` đã điền projectId.
 - README hướng dẫn local/emulator/build/deploy; `.env.example`; `.gitignore`.
@@ -43,9 +48,13 @@ Cập nhật: 2026-12-06 05:16 UTC (scaffold-002)
 4. Viết validators (VA string, SĐT, giám hộ <72 tháng) và form khám/khúc xạ.
 5. In A4 client-side + QR token 30 ngày; migration 1 lần từ Sheets.
 
+## Ghi chú tài liệu
+
+- `docs/design-neon-2026-12-06.md` **không sửa**: đây là bản lưu thiết kế Neon
+  gốc, Phần A là lịch sử; mục "Quyết định chốt" ở cuối file + Phần B đã ghi
+  quyết định thắng Phần A (dùng `slot_counters`). Việc còn tên collection cũ
+  trong file này là chủ ý, không phải sót.
+
 ## Cần quyết
 
-- Tên collection bộ đếm: đã dùng `slot_counters` theo Phần B; xác nhận bỏ hẳn
-  `slotAvailability` của Phần A (hiện chỉ giữ type deprecated để đối chiếu).
-  **Chưa chốt — không đổi trong scaffold-002.**
 - Lịch nghỉ: dùng `schedule_overrides` theo Phần B (đã chọn).

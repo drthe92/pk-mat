@@ -5,8 +5,7 @@ rules_version = '2';
 // trong Rules để tránh tốn read và tránh vòng lặp quyền).
 //
 // Ghi chú Phần B (thắng Phần A):
-// - Bộ đếm slot là `slot_counters/{YYYY-MM-DD_HHmm}`, không phải
-//   `slotAvailability/{date}`.
+// - Bộ đếm slot là `slot_counters/{YYYY-MM-DD_HHmm}` (chỉ số đếm, không PII).
 // - Encounter rút gọn vòng đời in_progress -> completed / cancelled.
 // - Không có auditLogs ở Phase 1.
 
