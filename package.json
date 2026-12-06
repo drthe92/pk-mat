@@ -13,7 +13,8 @@
     "test:rules": "firebase emulators:exec --only firestore --project demo-pk-mat \"vitest run test/rules\"",
     "test:rules:run": "vitest run test/rules",
     "test:unit": "vitest run test/unit",
-    "seed:emulator": "node scripts/seed-emulator.mjs"
+    "seed:emulator": "node scripts/seed-emulator.mjs",
+    "migrate:dry-run": "tsx scripts/migrate-from-sheets.ts --dry-run"
   },
   "dependencies": {
     "firebase": "^13.4.0",
@@ -33,8 +34,10 @@
     "firebase-tools": "^15.38.1",
     "oxlint": "^1.94.0",
     "tailwindcss": "^4.3.5",
+    "tsx": "^4.20.6",
     "typescript": "~7.0.2",
     "vite": "^8.4.0",
-    "vitest": "^4.1.12"
+    "vitest": "^4.1.12",
+    "xlsx": "^0.18.5"
   }
 }

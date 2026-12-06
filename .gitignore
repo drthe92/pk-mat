@@ -29,3 +29,12 @@ npm-debug.log*
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# Migration source/output — PII, không commit
+*.xlsx
+*.xls
+migration_exceptions.csv
+medicines_mapping_review.csv
+migration_dryrun_report.md
+migration-source/
+migration-out/

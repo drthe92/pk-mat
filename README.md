@@ -227,6 +227,42 @@ CI chạy các bước trên mỗi push `main`: https://github.com/drthe92/pk-ma
   `npm run seed:emulator` để seed đúng giá trị (Phòng khám Mắt Cầu Vồng ·
   `0973792103` · `BS CK1 Ngô Hữu Thế` · giờ mở cửa).
 
+## Migration từ Sheets (migrate-001 — dry-run)
+
+Script `scripts/migrate-from-sheets.ts` đọc **file export đóng băng** (`.xlsx`
+hoặc thư mục CSV) và map sang schema Firestore. Task này **chỉ dry-run**:
+không kết nối Firestore, không có cờ `--write`, chưa có service account.
+
+```bash
+# Mặc định đọc /home/thebom/pk-mat-migration/source/ và ghi ra ../out/
+npm run migrate:dry-run
+
+# Chỉ định nguồn/đầu ra (BẮT BUỘC nằm ngoài repo)
+npx tsx scripts/migrate-from-sheets.ts --dry-run \
+  --source /duong/dan/export.xlsx \
+  --out /duong/dan/out
+```
+
+- Nguồn và đầu ra **tuyệt đối không đặt trong repo**; script tự từ chối nếu
+  đường dẫn nằm trong repo. Không commit `.xlsx`, `.csv`, report hay PII.
+- Kết quả ngoài repo: `migration_dryrun_report.md` (đếm + exceptions, không
+  PII đầy đủ), `migration_exceptions.csv` (chi tiết để xử lý tay),
+  `medicines_mapping_review.csv` (Pha 1 rà `Default_Usage`).
+- Map: Patients → `patients` (opaque ID, giữ `legacyPatientId`, chuẩn hóa SĐT,
+  `guardian = null` + exception nếu trẻ <72 tháng); Appointments →
+  `appointments` + `slot_counters` (chỉ lịch tương lai); lịch nghỉ →
+  `clinic_config/schedule.holidays` (chỉ ngày tương lai); Medicines →
+  `medicines`; Encounters → `encounters` (ca `Examining` → `in_progress`);
+  Refractions → `refractions/{encounterId}`; Prescriptions gom nhóm
+  `prescriptions/{encounterId}`.
+- VA bị Sheets đổi thành Date: khôi phục `X/10` khi khớp mẫu rõ ràng, gắn
+  `dataQualityFlags: ['va_inferred_from_date']` + `legacyRawVa`; mơ hồ →
+  `[Cần đối chiếu: <raw>]` + exception.
+- Thuốc chạy **2 pha**: Pha 1 dry-run tách `Default_Usage` và xuất file rà tay;
+  Pha 2 chỉ import từ file bác sĩ đã duyệt 100% và từ chối nếu còn thuốc active
+  thiếu `unit`/`defaultDosage`/`defaultFrequency`.
+- Import thật chỉ chạy sau khi user duyệt báo cáo dry-run.
+
 ## Deploy
 
 ### GitHub Pages
@@ -262,7 +298,7 @@ src/
     validators/        booking (SĐT/ngày/slot) + clinical (VA, IOP, giám hộ <72th)
     printEngine/       in A4 client-side (bệnh án / đơn kính / đơn thuốc) + QR local
   types/               schema Firestore (patients, encounters, prescriptions, ...)
-scripts/               seed-emulator.mjs (Auth Emulator, DEV only)
+scripts/               seed-emulator.mjs (Auth Emulator) + migrate-from-sheets.ts (dry-run)
 test/unit/             unit test booking + clinical + lookup (không cần Emulator)
 test/rules/            test Firestore Rules trên Emulator
 firestore.rules        Rules single-operator (Custom Claim staff:true)
@@ -289,8 +325,9 @@ migrate giữ cả bản ghi test (không làm trong đợt này).
 
 - In thử PDF thật trên Chrome/máy in A4 để kiểm khổ giấy (môi trường dev hiện
   chưa có trình duyệt đồ họa), PWA.
-- Migration dữ liệu từ Sheets (giữ cả bản ghi test, ca `Examining` →
-  `in_progress`).
+- Migration dữ liệu từ Sheets: **dry-run đã có** (`npm run migrate:dry-run`);
+  chờ user duyệt báo cáo trước khi viết import thật (giữ cả bản ghi test, ca
+  `Examining` → `in_progress`).
 - Project Firebase `pk-matcauvong-emr` đã tạo (Spark, chưa có web app /
   Firestore DB / billing) và config thật.
 - App Check, backup cron trên dell5468, deploy production.

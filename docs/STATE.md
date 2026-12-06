@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-06 11:45 UTC (print-001)
+Cập nhật: 2026-12-06 12:25 UTC (migrate-001)
 
 ## Đã xong
 
@@ -258,6 +258,33 @@ Cập nhật: 2026-12-06 11:45 UTC (print-001)
     PII portal ẩn + clinic hiện nhưng không lộ `internalDoctorNote`). Rules
     không đổi.
 
+- **migrate-001 (2026-12-06 12:25 UTC):** script migration + DRY-RUN, chưa ghi thật.
+  - `scripts/migrate-from-sheets.ts` (tsx, thêm devDependency `xlsx` +
+    `tsx`), đọc export đóng băng `.xlsx`/CSV ngoài repo, map theo §8 +
+    reconcile A3c/A4b/A5c/§3c/§7.4. Không có `--write`; tự từ chối nguồn/đầu
+    ra nằm trong repo.
+  - Kết quả dry-run thật (nguồn Sheet 6/12): patients **8/8**, encounters
+    **10/10**, medicines **61/61**, prescription groups **2/2**, refraction
+    **7/7 dòng nguồn → 4 doc** (schema 1-1 theo encounter), appointments **8**
+    (8/8 không có Patient_ID → `patientId=null`), `slot_counters` **0** (toàn
+    bộ lịch quá khứ), holidays tương lai **0** (1 ngày 17/7/2026 quá khứ bỏ
+    qua). VA khôi phục từ Date **23 trường**, 0 ca mơ hồ; 25/61 thuốc
+    `NEEDS_REVIEW` (24 dòng còn thiếu unit/dosage/frequency — cổng Pha 2 chặn).
+  - Exceptions **12**: 1 thiếu guardian (trẻ <72 tháng), 2 hồ sơ trùng tên+DOB
+    cùng SĐT, 2 cặp Medicine_ID trùng, 1 encounter không tìm thấy appointment,
+    3 appointment quá khứ không có encounter, 1 appointment có 2 encounter,
+    1 refraction thiếu Lens_Type. File ngoài repo:
+    `/tmp/opencode/pk-mat-migration/out/{migration_dryrun_report.md,migration_exceptions.csv,medicines_mapping_review.csv}`.
+  - Ghi chú cũ (`Treatment_Plan`) đổ vào `internalDoctorNote` (8/10 encounter);
+    `treatmentPlan` để `""` theo chốt §7.4. `Physical_Examination` →
+    `exam.otherFindings` (max 200); 9 bộ phận `""`. ADD 7/7 dòng rỗng → null
+    hai mắt, 0 exception ADD.
+  - Giới hạn: timestamps trong plan dry-run là ISO string; lớp ghi thật phải
+    convert Firestore Timestamp. `dataQualityFlags`/`legacyRawVa` là field audit
+    ngoài interface TypeScript (Rules không chặn), cần giữ khi ghi thật.
+  - Test: `npm run lint` 0 lỗi, `npm run typecheck` 0 lỗi, `npm run build`
+    pass; dry-run 2 lần cùng fingerprint `efe50a9a0d59a9e6`, cùng số đếm.
+
 ## Chưa xong
 
 - Dell5468 không có Java hệ thống; Rules test chạy được bằng JRE Temurin 21
@@ -268,7 +295,8 @@ Cập nhật: 2026-12-06 11:45 UTC (print-001)
   `npm run preview` trả 200. Cần một lần in thử để xác nhận khổ/ngắt trang.
 - Portal đọc payload snapshot và in gộp 3 tờ A4 bằng printEngine; chưa có bản
   in lịch sử tóm tắt (chỉ in lượt đang xem).
-- PWA, migration còn TODO.
+- PWA còn TODO. Migration đã có dry-run; **chưa ghi thật** (chờ duyệt báo
+  cáo + service account).
 - Project `pk-matcauvong-emr` đã tạo nhưng chưa có web app / Firestore DB /
   billing, nên chưa chạy staging/production.
 
@@ -280,7 +308,9 @@ Cập nhật: 2026-12-06 11:45 UTC (print-001)
    `.env.local`, tạo 1 tài khoản staff, gán claim `staff: true`.
 3. In thử bệnh án/đơn kính/đơn thuốc ra PDF trên Chrome (Save as PDF) và máy
    in A4 thật để chốt lề/ngắt trang.
-4. Migration 1 lần từ Sheets (giữ cả bản ghi test, ca Examining → in_progress).
+4. Duyệt `migration_dryrun_report.md` + `medicines_mapping_review.csv`, xử lý
+   12 exception (guardian, hồ sơ trùng, appointment mồ côi, thuốc trùng mã...),
+   rồi mới viết lớp ghi thật (convert Timestamp) và import 1 lần.
 
 ## Ghi chú tài liệu
 
@@ -292,6 +322,18 @@ Cập nhật: 2026-12-06 11:45 UTC (print-001)
 
 ## Cần quyết
 
+- migrate-001 cần user/bác sĩ chốt trước khi viết import thật:
+  1. `refractions`: Sheet có 7 dòng nhưng schema 1-1 theo encounter nên dry-run
+     ra 4 doc (3 ca có nhiều Record_Type). Giữ 4 doc hay đổi khóa để đủ 7?
+  2. `Treatment_Plan` cũ đang đổ vào `internalDoctorNote`, `treatmentPlan = ""`
+     (theo chốt §7.4). Xác nhận có muốn in/hiện các nội dung này không.
+  3. 8/8 appointments không có `Patient_ID`; giữ `patientId = null` hay cho
+     phép ghép theo tên+SĐT? 3 lịch quá khứ không có encounter đang tạm `booked`.
+  4. 1 trẻ <72 tháng thiếu guardian và 1 cặp hồ sơ trùng tên+DOB cùng SĐT cần
+     bổ sung/tách tay; Rules sẽ chặn import nếu chưa xử lý.
+  5. `dataQualityFlags`/`legacyRawVa` chưa có trong `src/types/firestore.ts` và
+     timestamps dry-run là ISO string — cần chốt có thêm vào schema/ghi thật
+     bằng Firestore Timestamp hay không.
 - Không có mục mới từ clinic-001. Bốn điểm plan-neon-gap §8.2 đã chốt
   6/12: Email/Password thuần (không Google), `clinicInfo` theo văn bản bác sĩ,
   `guestDob` tùy chọn, ca `Examining` giữ `in_progress`.
