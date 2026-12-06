@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import {
-  browserSessionPersistence,
+  EmailAuthProvider,
   onAuthStateChanged,
-  setPersistence,
+  reauthenticateWithCredential,
   signInWithEmailAndPassword,
   signOut,
 } from 'firebase/auth'
@@ -30,12 +30,103 @@ function loginErrorMessage(error: unknown): string {
     case 'auth/too-many-requests':
       return 'Đăng nhập sai quá nhiều lần. Vui lòng thử lại sau ít phút.'
     case 'auth/network-request-failed':
-      return 'Không có kết nối mạng. Không thể đăng nhập mới khi offline.'
+      return 'Mất kết nối mạng — hệ thống tạm dừng, vui lòng kết nối lại.'
     case 'auth/user-disabled':
       return 'Tài khoản đã bị khóa.'
     default:
       return 'Không đăng nhập được. Kiểm tra lại tài khoản staff.'
   }
+}
+
+interface AppLockOverlayProps {
+  online: boolean
+  password: string
+  error: string | null
+  submitting: boolean
+  onPasswordChange: (value: string) => void
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void
+  onSignOut: () => void
+}
+
+function AppLockOverlay({
+  online,
+  password,
+  error,
+  submitting,
+  onPasswordChange,
+  onSubmit,
+  onSignOut,
+}: AppLockOverlayProps) {
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Màn hình đã khóa"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm"
+    >
+      <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-xl">
+        <p className="text-xs font-semibold uppercase tracking-widest text-amber-700">
+          Đã khóa sau 30 phút
+        </p>
+        <h2 className="mt-1 text-xl font-bold text-slate-900">
+          Mở khóa khu vực phòng khám
+        </h2>
+        <p className="mt-1 text-sm text-slate-500">
+          Dữ liệu bệnh nhân đang được ẩn. Nhập lại mật khẩu để tiếp tục phiên
+          làm việc.
+        </p>
+
+        {!online && (
+          <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
+            Cần kết nối mạng để mở khóa — hệ thống tạm dừng khi mất mạng.
+          </p>
+        )}
+
+        <form onSubmit={onSubmit} className="mt-4 space-y-3">
+          <div>
+            <label
+              htmlFor="unlock-password"
+              className="text-sm font-medium text-slate-700"
+            >
+              Mật khẩu staff
+            </label>
+            <input
+              id="unlock-password"
+              type="password"
+              autoComplete="current-password"
+              value={password}
+              onChange={(event) => onPasswordChange(event.target.value)}
+              className={FIELD_CLASS}
+            />
+          </div>
+
+          {error && (
+            <p
+              role="alert"
+              className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700"
+            >
+              {error}
+            </p>
+          )}
+
+          <button
+            type="submit"
+            disabled={!online || submitting}
+            className="w-full rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
+          >
+            {submitting ? 'Đang mở khóa…' : 'Mở khóa'}
+          </button>
+          <button
+            type="button"
+            onClick={onSignOut}
+            className="w-full rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
+          >
+            Đăng xuất
+          </button>
+        </form>
+      </div>
+    </div>
+  )
 }
 
 interface AuthGuardProps {
@@ -44,8 +135,10 @@ interface AuthGuardProps {
 
 /**
  * Bảo vệ route /clinic/*: đăng nhập Email/Password + Custom Claim staff:true
- * (khớp helper isStaff() trong firestore.rules). Dùng browserSessionPersistence
- * và tự đăng xuất sau 30 phút không thao tác.
+ * (khớp helper isStaff() trong firestore.rules).
+ * ONLINE-ONLY (user chốt 6/12/2026): sau 30 phút không thao tác thì KHÓA màn
+ * hình bằng overlay (giữ phiên Auth), chỉ mở khóa khi online bằng
+ * reauthenticateWithCredential. Không dùng browserSessionPersistence.
  */
 export function AuthGuard({ children }: AuthGuardProps) {
   const [state, setState] = useState<AuthState>(() =>
@@ -55,7 +148,12 @@ export function AuthGuard({ children }: AuthGuardProps) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [submitting, setSubmitting] = useState(false)
-  const [idleNotice, setIdleNotice] = useState<string | null>(null)
+  const [locked, setLocked] = useState(false)
+  const [unlockPassword, setUnlockPassword] = useState('')
+  const [unlockError, setUnlockError] = useState<string | null>(null)
+  const [online, setOnline] = useState(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine,
+  )
   const mountedRef = useRef(true)
 
   useEffect(() => {
@@ -66,19 +164,30 @@ export function AuthGuard({ children }: AuthGuardProps) {
   }, [])
 
   useEffect(() => {
+    function goOnline() {
+      setOnline(true)
+    }
+    function goOffline() {
+      setOnline(false)
+    }
+    window.addEventListener('online', goOnline)
+    window.addEventListener('offline', goOffline)
+    return () => {
+      window.removeEventListener('online', goOnline)
+      window.removeEventListener('offline', goOffline)
+    }
+  }, [])
+
+  useEffect(() => {
     if (!isFirebaseConfigured()) return
 
     const { auth } = getFirebaseClient()
-    // Đóng trình duyệt là mất phiên; không dùng persistence vĩnh viễn.
-    void setPersistence(auth, browserSessionPersistence).catch(() => {
-      // Một số môi trường chặn storage; vẫn cho đăng nhập trong phiên.
-    })
-
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       if (!mountedRef.current) return
 
       if (!user) {
         setState('signedOut')
+        setLocked(false)
         return
       }
 
@@ -109,24 +218,13 @@ export function AuthGuard({ children }: AuthGuardProps) {
   }, [])
 
   useEffect(() => {
-    if (state !== 'signedIn') return
+    if (state !== 'signedIn' || locked) return
 
-    const { auth } = getFirebaseClient()
-    let timer = window.setTimeout(() => {
-      void signOut(auth).then(() => {
-        setIdleNotice('Đã tự khóa sau 30 phút không thao tác. Vui lòng đăng nhập lại.')
-      })
-    }, IDLE_TIMEOUT_MS)
+    let timer = window.setTimeout(() => setLocked(true), IDLE_TIMEOUT_MS)
 
     const reset = () => {
       window.clearTimeout(timer)
-      timer = window.setTimeout(() => {
-        void signOut(auth).then(() => {
-          setIdleNotice(
-            'Đã tự khóa sau 30 phút không thao tác. Vui lòng đăng nhập lại.',
-          )
-        })
-      }, IDLE_TIMEOUT_MS)
+      timer = window.setTimeout(() => setLocked(true), IDLE_TIMEOUT_MS)
     }
 
     const events: Array<keyof WindowEventMap> = [
@@ -146,12 +244,11 @@ export function AuthGuard({ children }: AuthGuardProps) {
         window.removeEventListener(event, reset)
       }
     }
-  }, [state])
+  }, [state, locked])
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setError(null)
-    setIdleNotice(null)
 
     if (email.trim() === '') {
       setError('Nhập email tài khoản staff.')
@@ -161,11 +258,14 @@ export function AuthGuard({ children }: AuthGuardProps) {
       setError(`Mật khẩu staff cần tối thiểu ${MIN_STAFF_PASSWORD} ký tự.`)
       return
     }
+    if (!online) {
+      setError('Mất kết nối mạng — hệ thống tạm dừng, vui lòng kết nối lại.')
+      return
+    }
 
     setSubmitting(true)
     try {
       const { auth } = getFirebaseClient()
-      await setPersistence(auth, browserSessionPersistence)
       await signInWithEmailAndPassword(auth, email.trim(), password)
       setPassword('')
     } catch (loginError) {
@@ -175,11 +275,43 @@ export function AuthGuard({ children }: AuthGuardProps) {
     }
   }
 
+  async function handleUnlock(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setUnlockError(null)
+
+    if (!online) {
+      setUnlockError('Cần kết nối mạng để mở khóa.')
+      return
+    }
+
+    const { auth } = getFirebaseClient()
+    const user = auth.currentUser
+    if (!user || !user.email) {
+      setUnlockError('Phiên đăng nhập đã hết. Vui lòng tải lại trang.')
+      return
+    }
+
+    setSubmitting(true)
+    try {
+      const credential = EmailAuthProvider.credential(
+        user.email,
+        unlockPassword,
+      )
+      await reauthenticateWithCredential(user, credential)
+      setUnlockPassword('')
+      setLocked(false)
+    } catch (unlockFailure) {
+      setUnlockError(loginErrorMessage(unlockFailure))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
   async function handleSignOut() {
     try {
       const { auth } = getFirebaseClient()
       await signOut(auth)
-      setIdleNotice('Đã đăng xuất.')
+      window.location.reload()
     } catch {
       setError('Không đăng xuất được. Vui lòng tải lại trang.')
     }
@@ -220,15 +352,9 @@ export function AuthGuard({ children }: AuthGuardProps) {
           </h1>
           <p className="mt-1 text-sm text-slate-500">
             Dùng tài khoản Email/Password đã được gán quyền{' '}
-            <code className="font-mono text-xs">staff:true</code>. Phiên tự khóa
-            sau 30 phút không thao tác.
+            <code className="font-mono text-xs">staff:true</code>. Sau 30 phút
+            không thao tác, màn hình tự khóa và mở khóa lại bằng mật khẩu.
           </p>
-
-          {idleNotice && (
-            <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700">
-              {idleNotice}
-            </p>
-          )}
 
           <form onSubmit={handleSubmit} className="mt-4 space-y-4">
             <div>
@@ -277,7 +403,7 @@ export function AuthGuard({ children }: AuthGuardProps) {
 
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || !online}
               className="w-full rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
             >
               {submitting ? 'Đang đăng nhập…' : 'Đăng nhập'}
@@ -296,9 +422,20 @@ export function AuthGuard({ children }: AuthGuardProps) {
 
   return (
     <div className="space-y-3">
+      {locked && (
+        <AppLockOverlay
+          online={online}
+          password={unlockPassword}
+          error={unlockError}
+          submitting={submitting}
+          onPasswordChange={setUnlockPassword}
+          onSubmit={(event) => void handleUnlock(event)}
+          onSignOut={() => void handleSignOut()}
+        />
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white/80 px-3 py-2 text-xs text-slate-600 shadow-sm">
         <span>
-          Phiên staff đang mở · tự khóa sau 30 phút không thao tác
+          Phiên staff đang mở · tự khóa màn hình sau 30 phút không thao tác
         </span>
         <button
           type="button"
@@ -308,7 +445,7 @@ export function AuthGuard({ children }: AuthGuardProps) {
           Đăng xuất
         </button>
       </div>
-      {children}
+      <div hidden={locked}>{children}</div>
     </div>
   )
 }

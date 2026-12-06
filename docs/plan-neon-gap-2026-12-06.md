@@ -8,6 +8,7 @@ Log gốc: `pk-mat-design-neon-gap.log`. Prompt: `pk-mat-design-neon-gap.prompt.
 - **Mục 0–8 dưới đây TOÀN BỘ LÀ PLAN MỚI** (lượt 3): bảng rà soát khoảng trống, đặc tả chi tiết khám/khúc xạ, layout in A4, cổng tra cứu, runbook Firestore/subdomain/deploy, plan vá hẹp hệ cũ, tiêu chí nghiệm thu từng module, hòa giải mâu thuẫn, khoảng trống vận hành + cần quyết.
 - **Đã có sẵn trong thiết kế cũ** (`design-neon-2026-12-06.md` Phần A + Phần B, xem bảng mục 0): kiến trúc tổng thể, schema Firestore mức khái quát, luồng đặt lịch transaction, cơ chế Capability Token, offline persistence, migration mapping, kế hoạch cắt qua + rollback, ước tính chi phí/quota Spark.
 - **Mục 7 là đáp án chốt DUY NHẤT cho các mâu thuẫn Phần A vs Phần B** — nhưng các đáp án đổi tên collection (`shareTokens` → `share_tokens`, bỏ `users`, bỏ `auditLogs`) CHƯA được user duyệt áp dụng vào code đã scaffold (CI đang xanh với tên cũ); chỉ áp dụng sau khi user chốt.
+- **ONLINE-ONLY theo quyết định user 6/12/2026 (thay offline-tolerant cũ):** mất điện/mất mạng là dừng khám; gỡ bỏ Firestore offline persistence và mọi hàng đợi ghi “chờ đồng bộ”, chỉ giữ banner cảnh báo mất mạng + khóa thao tác ghi. App Lock 30 phút là overlay, chỉ mở khóa khi online.
 
 ---
 
@@ -293,8 +294,7 @@ Thứ tự nhập từ trên xuống:
 
 ### Bước 1 — Tạo Firestore DB & bật Auth trên `pk-matcauvong-emr` `[Muse - trình duyệt, tài khoản matcauvongcom@gmail.com]`
 1. **Tạo Firestore Database:** Console `pk-matcauvong-emr` → Build → Firestore Database → Create database → chọn Location **`asia-southeast1` (Singapore)** → chọn **Start in production mode** (deny-all mặc định).
-2. **Bật Firebase Auth:** Build → Authentication → Get started → bật **Anonymous** (cho khách đặt lịch) và **Email/Password** (tắt Email link). Khuyến nghị bật thêm **Google Sign-In** để dùng 2FA miễn phí của Google cho tài khoản bác sĩ (xem §8).
-   - **User chốt 6/12 13:25: CHỈ Email/Password thuần, KHÔNG bật Google Sign-In** (xem §8.2 mục 1).
+2. **Bật Firebase Auth:** Build → Authentication → Get started → bật **Anonymous** (cho khách đặt lịch) và **Email/Password** (tắt Email link). **KHÔNG bật Google Sign-In** — user chốt 6/12/2026: Email/Password thuần + mật khẩu ≥16 ký tự + App Lock Overlay 30 phút (xem §8.2 mục 1).
 3. **Khai báo Authorized Domains** (Authentication → Settings → Authorized domains):
    - `pk.matcauvong.com`
    - `<github-user>.github.io`
@@ -334,13 +334,13 @@ Thứ tự nhập từ trên xuống:
    - Mở `https://pk.matcauvong.com/#/book` và `https://<dell5468>.<tailnet>.ts.net/#/book`: kiểm tra chứng chỉ HTTPS hợp lệ, 0 lỗi Console, tải được khung giờ mở cửa, đặt/hủy thử 1 lịch test thành công, đăng nhập `/#/login` hoạt động ở cả 2 URL.
 
 ### Bước 5 — Tạo tài khoản Staff đầu tiên, Custom Claim & 2FA `[Muse + Bác sĩ]`
-1. `[Muse - trình duyệt]` Firebase Console → Authentication → Users → Add user (hoặc để bác sĩ đăng nhập thử 1 lần bằng Google Sign-In trên URL mới để tạo `UID`, sau đó lấy `UID` đó).
+1. `[Muse - trình duyệt]` Firebase Console → Authentication → Users → **Add user** (Email/Password; không dùng Google Sign-In) → nhập email bác sĩ + mật khẩu ≥16 ký tự → lấy `UID` vừa tạo. Nếu đã có user Email/Password thì bỏ qua bước tạo.
 2. `[Muse - CLI trên dell5468]` Tải tạm 1 Service Account key (`chmod 600`, để ngoài thư mục repo), chạy script `[OpenCode]` chuẩn bị sẵn (`scripts/seed-initial.mjs`):
    - Gắn Custom Claim: `auth.setCustomUserClaims(uid, { staff: true, role: 'owner' })`.
    - Tạo `staff_users/{uid}` (`{ email, displayName, role: 'owner', active: true, createdAt, updatedAt }`).
    - Seed document `clinic_config/schedule` (khung giờ chuẩn T2–T6 & T7–CN, `clinicInfo`).
    - Xóa/thu hồi Service Account key cấp quyền ghi này sau khi hoàn tất cutover (chỉ giữ key chỉ-đọc cho cron backup).
-3. **Bật 2FA trên gói Spark ($0):** Vì TOTP/SMS MFA tích hợp của Firebase yêu cầu nâng cấp Identity Platform (Blaze), **phương án 2FA miễn phí khuyến nghị là bật Google Sign-In** cho đúng 1 tài khoản Google của bác sĩ (đã bật sẵn 2FA/Passkey của Google) rồi gắn claim `staff: true` lên đúng `UID` đó. Nếu bác sĩ chọn Email/Password thuần trên Spark thì dùng mật khẩu ≥ 16 ký tự + khóa màn hình HĐH + auto-lock app 30 phút.
+3. **Bảo vệ tài khoản trên gói Spark ($0):** user chốt 6/12/2026 dùng **Email/Password thuần, KHÔNG Google Sign-In**. Bảo vệ bằng mật khẩu ≥16 ký tự + khóa màn hình HĐH + **App Lock Overlay 30 phút** (giữ phiên Auth, mở khóa bằng `reauthenticateWithCredential`, chỉ khi online). Không dựa vào 2FA TOTP/SMS vì cần nâng cấp Identity Platform (Blaze).
 
 ---
 
@@ -453,8 +453,7 @@ Thứ tự nhập từ trên xuống:
    - **Kiểm chứng độc lập 25 test Rules:** Vì `dell5468` hiện chưa cài Java (không chạy được Emulator tại chỗ), chốt **GitHub Actions CI** (có sẵn JDK) là cổng kiểm chứng độc lập bắt buộc trước mọi merge/deploy; nếu muốn Muse chạy kiểm chứng ngay tại `dell5468` thì cài thêm gói nhẹ `openjdk-21-jre-headless`.
 
 ### 8.2. Cần bác sĩ chốt (4 mục cuối — chỉ những gì chưa từng chốt)
-1. **Cách đăng nhập bác sĩ (để có 2FA $0 trên Spark):** Chốt bật **Google Sign-In** cho đúng 1 email bác sĩ (khuyến nghị, hưởng sẵn 2FA/Passkey miễn phí của Google) hay chỉ dùng **Email/Password thuần**?
-   - **USER CHỐT 6/12/2026 13:25: Email/Password thuần, KHÔNG bật Google Sign-In.** Mật khẩu staff ≥ 16 ký tự; khóa màn hình HĐH + auto-lock app 30 phút (Spark không có MFA). Tài khoản staff đầu tiên + Custom Claim `{staff: true, role: "owner"}` vẫn tạo theo runbook §4 Bước 5, chỉ đổi phương thức đăng nhập.
+1. **Cách đăng nhập bác sĩ:** **USER CHỐT 6/12/2026: Email/Password thuần, KHÔNG bật Google Sign-In.** Mật khẩu staff ≥ 16 ký tự; khóa màn hình HĐH + **App Lock Overlay 30 phút** (giữ phiên Auth; mở khóa bằng `reauthenticateWithCredential` và chỉ khi online — Spark không có MFA). Tài khoản staff đầu tiên + Custom Claim `{staff: true, role: "owner"}` tạo theo runbook §4 Bước 5 bằng Add user Email/Password.
 2. **Nội dung `clinicInfo` in trên đầu giấy A4:** Cung cấp văn bản chính thức 5 dòng: Tên phòng khám, Địa chỉ, SĐT hotline, Giờ làm việc, Chức danh & Họ tên bác sĩ ký đơn.
    - **USER CHỐT 6/12/2026: tên "Phòng khám Mắt Cầu Vồng", địa chỉ "Cụm Bông, Trang Liệt 3, Tổ dân phố Trang Hạ, Đồng Nguyên, Bắc Ninh", SĐT 0973792103, giờ làm việc T2–T6 18–21h / T7–CN 8–11h & 14–17h, chữ ký "BS CK1. Ngô Hữu Thế".** Dùng cho module in (pk-print-001); seed vào `clinic_config/schedule.clinicInfo`, không hard-code vào component in.
 3. **Trường Ngày sinh khi khách đặt lịch công khai (`guestDob`):** Để **tùy chọn** (đặt nhanh, khớp form hệ cũ) hay **bắt buộc** (phân biệt sẵn thành viên trùng SĐT trước khi tới)?

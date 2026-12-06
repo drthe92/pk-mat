@@ -78,8 +78,9 @@ CI chạy các bước trên mỗi push `main`: https://github.com/drthe92/pk-ma
 - Khách tự hủy trước giờ hẹn: 1 transaction đổi `status` sang `cancelled` và
   giảm counter đúng 1 kèm `cancelledApptId` (khớp `ownerCancel` +
   `cancelCounterLinked`).
-- Trang đặt lịch **online-only**: mất mạng hiện "Đặt lịch cần kết nối mạng"
-  và khóa nút đặt; transaction không chạy offline.
+- Trang đặt lịch **online-only**: mất mạng hiện “Mất kết nối mạng — hệ thống
+  tạm dừng, vui lòng kết nối lại” và khóa nút đặt; transaction không chạy khi
+  offline.
 - "Lịch của tôi" chỉ liệt kê lịch của phiên hiện tại. Rules **cấm anonymous
   `list` appointments**, nên repository lưu ID lịch đã đặt theo UID trong
   `localStorage` rồi `get` từng document (chủ lịch được `get`), không query
@@ -88,26 +89,38 @@ CI chạy các bước trên mỗi push `main`: https://github.com/drthe92/pk-ma
 ## Khu vực phòng khám (`/clinic`)
 
 - **Auth staff tối thiểu:** Email/Password thuần (không Google Sign-In), yêu cầu
-  Custom Claim `staff:true`; dùng `browserSessionPersistence` (đóng trình duyệt
-  là mất phiên) và tự đăng xuất sau **30 phút không thao tác**. Mật khẩu staff
-  tối thiểu **16 ký tự**. Route `/clinic/*` đi qua `AuthGuard`.
+  Custom Claim `staff:true`; phiên staff bền qua reload bằng
+  `indexedDBLocalPersistence` + `browserLocalPersistence` (chỉ token đăng nhập,
+  không phải cache dữ liệu). Sau **30 phút không thao tác**, App Lock Overlay
+  khóa màn hình (giữ phiên Auth); mở khóa **chỉ khi online** bằng
+  `reauthenticateWithCredential`. Mật khẩu staff tối thiểu **16 ký tự**.
+  Route `/clinic/*` đi qua `AuthGuard`.
+- **ONLINE-ONLY theo quyết định user 6/12/2026 (thay offline-tolerant cũ):**
+  mất điện/mất mạng là dừng khám; Firestore không bật offline persistence,
+  không có hàng đợi ghi hay badge “chờ đồng bộ”.
 - **Dashboard `/clinic`:** hàng đợi hôm nay realtime (`onSnapshot`
   `encounters` có `visitDate == hôm nay`, `status == in_progress`,
-  `orderBy queueOrder`), badge kết nối **Online / Reconnecting / Offline**, danh
-  sách lịch hẹn hôm nay + nút **No-show** cho lịch `booked` quá giờ > 30 phút.
-  Nút “Tiếp nhận trực tiếp (Walk-in)” mở `/clinic/new`.
+  `orderBy queueOrder`), badge **Online / Mất kết nối** + banner đỏ khi offline,
+  danh sách lịch hẹn hôm nay + nút **No-show** cho lịch `booked` quá giờ > 30
+  phút. Nút “Tiếp nhận trực tiếp (Walk-in)” mở `/clinic/new`.
 - **Tiếp nhận theo SĐT:** trả **toàn bộ** hồ sơ dùng chung SĐT (gia đình) để
   chọn đúng người, hoặc tạo hồ sơ mới. Trẻ **< 72 tháng** bắt buộc đủ
   tên/quan hệ/SĐT người giám hộ (validator + Rules).
 - **Một màn hình khám liền mạch `/clinic/:encounterId`:** lý do khám, bệnh sử,
-  tiền sử, **VA 6 trường string**, IOP 0–80, khám thực thể OD/OS, chẩn đoán,
-  ghi chú, hẹn tái khám, đơn thuốc động (chọn từ `medicines` hoặc gõ tay).
+  tiền sử, **VA tự do ≤30 ký tự** (UC/CC/PH + hàng **BCVA** với
+  `bcVaSource`), IOP 0–80, khám thực thể **9 bộ phận OD/OS** (gộp
+  `irisPupil`, thêm `motilityOrbit`) + phát hiện khác, nút **Chép OD → OS**
+  (có xác nhận, hoàn tác trong phiên), chẩn đoán, **kế hoạch điều trị**, **ghi
+  chú nội bộ** (viền đứt, không in/không vào QR), **cân nặng**, hẹn tái khám,
+  đơn thuốc động (chọn từ `medicines` hoặc gõ tay).
 - **Lưu an toàn:** `updateDoc` từng phần; `saveEncounter` kiểm tra `version`
-  mềm, lệch báo *“Hồ sơ vừa được sửa, tải bản mới”*. Khi offline hiện badge
-  vàng “Đang offline — chờ đồng bộ”; walk-in/lưu khám không dùng transaction.
+  mềm, lệch báo *“Hồ sơ vừa được sửa, tải bản mới”*. Offline: banner đỏ + khóa
+  mọi nút lưu/in; không còn hàng đợi ghi offline.
 - **Đơn thuốc:** ghi atomic 1 doc `prescriptions/{encounterId}`; **chỉ role
-  `owner|doctor`** (staff thuần bị Rules + repository từ chối). Rules
-  `prescriptions` đã siết theo yêu cầu clinic-001.
+  `owner|doctor`** (staff thuần bị Rules + repository từ chối). Mỗi dòng có
+  `lineId` riêng (không gộp trùng `medicineId`); route OD/OS/OU/PO/OTHER.
+  Bệnh nhi **< 72 tháng** bắt buộc `weightKg` (>0, ≤250, 1 chữ số thập phân)
+  — validator + Rules chặn cứng khi thiếu.
 - ID lượt khám dùng Firestore auto-ID; `queueOrder = Date.now()`;
   `patientSnapshot` denormalize để dashboard không N+1.
 
@@ -121,13 +134,11 @@ CI chạy các bước trên mỗi push `main`: https://github.com/drthe92/pk-ma
   `Myopia_Control`, `SV_Contact`, `Progressive_Contact`, `Ortho_K`, `Other`);
   trường ADD/PD/BC-DIA-Hãng-Lịch đeo tự ẩn/hiện theo loại tròng.
 - **Lưu khúc xạ** ghi `refractions/{encounterId}` tách khỏi encounter, có
-  `version` +1 (optimistic locking mềm), lưu được khi offline và hiện badge
-  “Đang offline — chờ đồng bộ”.
+  `version` +1 (optimistic locking mềm). Online-only: mất mạng trả lỗi ngay.
 - **In đơn kính (A4)** hỏi hiệu lực QR **30 hoặc 90 ngày**; QR sinh 100% tại
   trình duyệt bằng thư viện `qrcode` (SVG), URL chỉ
   `https://<domain>/#/lookup?t=<tokenId>` — không có Encounter_ID/Patient_ID/
-  SĐT/tên. Khi offline: ẩn QR, báo “Chưa có mạng để kích hoạt QR” và vẫn in
-  đơn giấy.
+  SĐT/tên. Nút in bị khóa khi mất mạng.
 - Token lưu ở `share_tokens/{tokenId}` (24 byte base64url ≥192 bit), mặc định
   30 ngày, `revoked: false`; thu hồi bằng `revoked: true` (link chết tức thì).
   In lại đơn đang hoạt động sẽ **cập nhật** token hiện có của lượt khám.
@@ -180,7 +191,8 @@ firebase.json          Firestore + emulators (8080/9099)
 
 Spark thuần 100% · 0 Cloud Function · single-operator (`staff:true`) ·
 đăng nhập staff **Email/Password thuần** (không Google), mật khẩu ≥16 ký tự ·
-offline-tolerant không local-first · subdomain `pk.matcauvong.com` ·
+**ONLINE-ONLY theo quyết định user 6/12/2026 (thay offline-tolerant cũ)** ·
+subdomain `pk.matcauvong.com` ·
 tên collection snake_case theo plan-neon-gap §7 (`share_tokens`, `staff_users`,
 `clinic_config`, `schedule_overrides`, `slot_counters`) ·
 mọi giấy in A4 · QR 30 ngày (xem lượt đó + lịch sử tóm tắt) ·

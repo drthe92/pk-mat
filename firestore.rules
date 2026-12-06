@@ -56,23 +56,40 @@ service cloud.firestore {
       return /databases/$(database)/documents/schedule_overrides/$(date);
     }
 
-    // Thị lực luôn là string, tối đa 20 ký tự. Không parse thành số/ngày.
+    function encounterPath(encounterId) {
+      return /databases/$(database)/documents/encounters/$(encounterId);
+    }
+
+    // Thị lực luôn là string, tối đa 30 ký tự; chỉ chặn chuỗi dạng ngày.
     function isVaValue(value) {
-      return value is string && value.size() <= 20;
+      return value is string && value.size() <= 30
+        && !value.matches('.*[0-9]{4}-[0-9]{2}-[0-9]{2}.*')
+        && !value.matches('.*[0-9]{1,4}/[0-9]{1,2}/[0-9]{1,4}.*')
+        && !value.matches('.*([Jj][Aa][Nn]|[Ff][Ee][Bb]|[Mm][Aa][Rr]|[Aa][Pp][Rr]'
+            + '|[Mm][Aa][Yy]|[Jj][Uu][Nn]|[Jj][Uu][Ll]|[Aa][Uu][Gg]|[Ss][Ee][Pp]'
+            + '|[Oo][Cc][Tt]|[Nn][Oo][Vv]|[Dd][Ee][Cc]).*');
     }
 
     function validVa(va) {
       return va is map
         && isVaValue(va.ucOd) && isVaValue(va.ucOs)
         && isVaValue(va.ccOd) && isVaValue(va.ccOs)
-        && isVaValue(va.phOd) && isVaValue(va.phOs);
+        && isVaValue(va.phOd) && isVaValue(va.phOs)
+        && isVaValue(va.bcOd) && isVaValue(va.bcOs)
+        && va.bcVaSource is map
+        && va.bcVaSource.od in ['finalRx', 'manual']
+        && va.bcVaSource.os in ['finalRx', 'manual'];
     }
 
     function validGuardian(guardian) {
       return guardian is map
         && isNonEmptyString(guardian.name, 120)
         && isNonEmptyString(guardian.relation, 60)
-        && isPhone(guardian.phone);
+        && isPhone(guardian.phone)
+        && (!('nationalId' in guardian)
+            || guardian.nationalId == null
+            || (guardian.nationalId is string
+                && guardian.nationalId.matches('^([0-9]{9}|[0-9]{12})$')));
     }
 
     function validPatient(data) {
@@ -113,6 +130,30 @@ service cloud.firestore {
         && isVaValue(rx.vaOd) && isVaValue(rx.vaOs);
     }
 
+    function validEyeFindings(findings) {
+      return findings is map
+        && findings.eyelidLacrimal is string
+        && findings.eyelidLacrimal.size() <= 500
+        && findings.conjunctiva is string && findings.conjunctiva.size() <= 500
+        && findings.cornea is string && findings.cornea.size() <= 500
+        && findings.anteriorChamber is string
+        && findings.anteriorChamber.size() <= 500
+        && findings.irisPupil is string && findings.irisPupil.size() <= 500
+        && findings.lens is string && findings.lens.size() <= 500
+        && findings.vitreous is string && findings.vitreous.size() <= 500
+        && findings.fundus is string && findings.fundus.size() <= 500
+        && findings.motilityOrbit is string
+        && findings.motilityOrbit.size() <= 500;
+    }
+
+    function validExam(exam) {
+      return exam is map
+        && validEyeFindings(exam.od)
+        && validEyeFindings(exam.os)
+        && exam.otherFindings is string
+        && exam.otherFindings.size() <= 2000;
+    }
+
     function validEncounter(data) {
       return data.patientId is string
         && data.patientSnapshot is map
@@ -120,7 +161,17 @@ service cloud.firestore {
         && isIsoDate(data.visitDate)
         && data.status in ['in_progress', 'completed', 'cancelled']
         && validVa(data.va)
+        && validExam(data.exam)
         && data.diagnoses is list
+        && data.treatmentPlan is string
+        && data.treatmentPlan.size() <= 2000
+        && data.internalDoctorNote is string
+        && data.internalDoctorNote.size() <= 2000
+        && data.patientAgeMonths is number
+        && (data.weightKg == null
+            || (data.weightKg is number
+                && data.weightKg > 0
+                && data.weightKg <= 250))
         && data.hasRefraction is bool
         && data.hasPrescription is bool;
     }
@@ -330,10 +381,15 @@ service cloud.firestore {
       allow get, list: if isStaff();
       // Chỉ bác sĩ (claim staff:true + role owner|doctor) được ghi đơn.
       // Tài khoản staff thuần bị từ chối (test Rules).
+      // Bệnh nhi < 72 tháng PHẢI có weightKg trên encounter mới cho ghi đơn.
       allow create, update: if isStaff()
         && hasRole(['owner', 'doctor'])
         && request.resource.data.encounterId == encounterId
-        && request.resource.data.items is list;
+        && request.resource.data.items is list
+        && (get(encounterPath(encounterId)).data.patientAgeMonths >= 72
+            || (get(encounterPath(encounterId)).data.weightKg is number
+                && get(encounterPath(encounterId)).data.weightKg > 0
+                && get(encounterPath(encounterId)).data.weightKg <= 250));
       allow delete: if false;
     }
 
@@ -346,6 +402,19 @@ service cloud.firestore {
     }
 
     /* --------------------------- share tokens -------------------------- */
+
+    // Payload QR không được chứa PII nhạy cảm / ghi chú nội bộ.
+    function validSharePayload(payload) {
+      return payload is map
+        && payload.patient is map
+        && !('phone' in payload.patient)
+        && !('address' in payload.patient)
+        && !('nationalId' in payload.patient)
+        && !('guardian' in payload.patient)
+        && payload.encounter is map
+        && !('internalDoctorNote' in payload.encounter)
+        && !('doctorNote' in payload.encounter);
+    }
 
     match /share_tokens/{tokenId} {
       // Bệnh nhân không đăng nhập: chỉ get đúng token còn hiệu lực.
@@ -360,9 +429,11 @@ service cloud.firestore {
         && tokenId.matches('^[A-Za-z0-9_-]{32,}$')
         && request.resource.data.revoked == false
         && request.resource.data.expiresAt is timestamp
-        && request.resource.data.expiresAt > request.time;
+        && request.resource.data.expiresAt > request.time
+        && validSharePayload(request.resource.data.payload);
 
-      allow update: if isStaff();
+      allow update: if isStaff()
+        && validSharePayload(request.resource.data.payload);
       allow delete: if false; // token hết hạn dọn bằng Admin SDK trên dell5468
     }
   }

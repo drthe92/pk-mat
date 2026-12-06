@@ -131,6 +131,8 @@ export interface Guardian {
   name: string
   relation: string
   phone: string
+  /** CCCD 9 hoặc 12 chữ số; tùy chọn. */
+  nationalId?: string | null
 }
 
 /** Document `patients/{patientId}` (Firestore auto-ID). */
@@ -178,7 +180,13 @@ export interface PatientSnapshot {
 
 export type EncounterStatus = 'in_progress' | 'completed' | 'cancelled'
 
-/** Thị lực — luôn string; không parse thành số/ngày. */
+export type BcVaSource = 'finalRx' | 'manual'
+
+/**
+ * Thị lực — luôn string; không parse thành số/ngày.
+ * `bcOd/bcOs` là BCVA (thị lực tốt nhất); `bcVaSource` ghi nguồn từng mắt.
+ * Task này KHÔNG tự đồng bộ từ Final Rx — việc đồng bộ làm ở task khúc xạ sau.
+ */
 export interface VisualAcuity {
   ucOd: string
   ucOs: string
@@ -186,6 +194,9 @@ export interface VisualAcuity {
   ccOs: string
   phOd: string
   phOs: string
+  bcOd: string
+  bcOs: string
+  bcVaSource: { od: BcVaSource; os: BcVaSource }
 }
 
 export interface IntraocularPressure {
@@ -194,21 +205,23 @@ export interface IntraocularPressure {
   method: string
 }
 
+/** 9 bộ phận, đúng chuẩn plan-neon-gap (iris + pupil gộp thành irisPupil). */
 export interface EyeFindings {
-  eyelids: string
+  eyelidLacrimal: string
   conjunctiva: string
   cornea: string
   anteriorChamber: string
-  iris: string
-  pupil: string
+  irisPupil: string
   lens: string
   vitreous: string
   fundus: string
+  motilityOrbit: string
 }
 
 export interface EncounterExam {
   od: EyeFindings
   os: EyeFindings
+  otherFindings: string
 }
 
 export interface Diagnosis {
@@ -227,7 +240,7 @@ export interface Encounter {
   visitDate: IsoDate
   /** Thứ tự hàng đợi; dùng Date.now() khi tiếp nhận để không cần transaction. */
   queueOrder: number
-  /** Optimistic locking mềm phía client (không transaction để lưu offline được). */
+  /** Optimistic locking mềm phía client. */
   version: number
   status: EncounterStatus
   chiefComplaint: string
@@ -237,7 +250,14 @@ export interface Encounter {
   iop: IntraocularPressure
   exam: EncounterExam
   diagnoses: Diagnosis[]
-  doctorNote: string
+  /** Kế hoạch điều trị — in/hiện được trên Cổng tra cứu. */
+  treatmentPlan: string
+  /** Ghi chú riêng của bác sĩ — KHÔNG in, KHÔNG vào share token payload. */
+  internalDoctorNote: string
+  /** Cân nặng kg; bắt buộc khi kê đơn cho trẻ < 72 tháng, tùy chọn người lớn. */
+  weightKg: number | null
+  /** Số tháng tuổi tại ngày khám — Rules dùng để chặn đơn thiếu cân nặng. */
+  patientAgeMonths: number
   followUpDate: IsoDate | null
   hasRefraction: boolean
   hasPrescription: boolean
@@ -330,11 +350,15 @@ export interface Refraction {
 /* Đơn thuốc / danh mục thuốc                                          */
 /* ------------------------------------------------------------------ */
 
+export type PrescriptionRoute = 'OD' | 'OS' | 'OU' | 'PO' | 'OTHER'
+
 export interface PrescriptionItem {
-  medicineId: string
+  /** Khóa dòng do client sinh — React key, không gộp trùng medicineId. */
+  lineId: string
+  medicineId: string | null
   name: string
   activeIngredient: string
-  eye: Eye
+  eye: PrescriptionRoute
   dosage: string
   frequency: string
   durationDays: number
@@ -364,7 +388,9 @@ export interface Medicine {
   activeIngredient: string
   unit: string
   defaultDosage: string
+  defaultFrequency: string
   defaultInstruction: string
+  defaultEye?: PrescriptionRoute
   active: boolean
   updatedAt: Timestamp
 }
@@ -396,7 +422,7 @@ export interface ShareTokenPayload {
     diagnoses: Diagnosis[]
     finalRx: FinalRefraction | null
     prescriptionItems: PrescriptionItem[]
-    doctorNote: string
+    treatmentPlan: string
   }
   /** Tối đa 20 lần khám gần nhất (quyết định QR xem kèm lịch sử tóm tắt). */
   history: ShareTokenHistoryItem[]

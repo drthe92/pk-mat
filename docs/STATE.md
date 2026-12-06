@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-06 08:22 UTC (refraction-001)
+Cập nhật: 2026-12-06 09:10 UTC (clinic-fix-001)
 
 ## Đã xong
 
@@ -47,8 +47,9 @@ Cập nhật: 2026-12-06 08:22 UTC (refraction-001)
   chưa thêm web app / Firestore / billing); `.env.example` đã điền projectId.
 - **Module Tiếp nhận + Khám lâm sàng (clinic-001, 2026-12-06):**
   - `AuthGuard` cho `/clinic/*`: Email/Password thuần (không Google), claim
-    `staff:true` (khớp `isStaff()`), `browserSessionPersistence`, tự khóa sau
-    30 phút không thao tác; mật khẩu staff ≥16 ký tự. Có script
+    `staff:true` (khớp `isStaff()`), phiên bền bằng IndexedDB + localStorage;
+    tự khóa bằng App Lock Overlay sau 30 phút (giữ phiên Auth), mở khóa chỉ khi
+    online; mật khẩu staff ≥16 ký tự. Có script
     `npm run seed:emulator` tạo tài khoản + claim `{staff:true, role:"owner"}`
     trên Auth Emulator (batchCreate với `Bearer owner`).
   - Validators `src/core/validators/clinical.ts`: SĐT VN 10 số, VA string theo
@@ -56,14 +57,14 @@ Cập nhật: 2026-12-06 08:22 UTC (refraction-001)
     IOP 0–80, giám hộ <72 tháng theo Asia/Ho_Chi_Minh, tên không dấu.
   - Repository `src/core/repositories/clinic.ts`: tìm gia đình chung SĐT;
     walk-in tạo patient + encounter `in_progress` bằng `setDoc` ID ngẫu nhiên,
-    `queueOrder = Date.now()`, KHÔNG transaction (lưu được offline); link lịch
+    `queueOrder = Date.now()`, KHÔNG transaction; link lịch
     hẹn `booked → checked_in`; `getTodayQueue` realtime; `saveEncounter` kiểm
     tra `version` mềm (lệch báo "Hồ sơ vừa được sửa, tải bản mới"); đơn thuốc
     atomic 1 doc, chỉ role `owner|doctor`; danh mục thuốc active.
-  - UI: Dashboard `/clinic` (hàng đợi realtime + Online/Reconnecting/Offline +
+  - UI: Dashboard `/clinic` (hàng đợi realtime + Online/Mất kết nối +
     no-show cho lịch quá 30 phút); `/clinic/:encounterId` một màn hình liền
-    mạch (tiếp nhận theo SĐT → khám → đơn thuốc → hoàn tất/hủy), badge vàng
-    "Đang offline — chờ đồng bộ"; cập nhật từng phần bằng `updateDoc`.
+    mạch (tiếp nhận theo SĐT → khám → đơn thuốc → hoàn tất/hủy); cập nhật từng
+    phần bằng `updateDoc`.
   - Rules: `prescriptions` chỉ ghi khi `staff:true` + role `owner|doctor`.
   - Test: 37 unit (22 book + 15 clinical) và 39 Rules (33 cũ + 6 clinic-001)
     pass trên Emulator bằng JRE Temurin 21 ở `/tmp/opencode` (cổng 18080 tạm).
@@ -75,8 +76,8 @@ Cập nhật: 2026-12-06 08:22 UTC (refraction-001)
     quy tắc ẩn/hiện ADD/PD/contact lens theo plan-neon-gap §1.3.
   - Repository `src/core/repositories/refraction.ts`: `getOldRx(patientId)`
     query 1 document mới nhất; `saveRefraction` ghi
-    `refractions/{encounterId}` với `version` +1 (optimistic locking mềm, lưu
-    offline được); `createShareToken` sinh tokenId 24 byte base64url (192 bit)
+    `refractions/{encounterId}` với `version` +1 (optimistic locking mềm);
+    `createShareToken` sinh tokenId 24 byte base64url (192 bit)
     và tạo/cập nhật token hoạt động của lượt khám (mặc định 30, tối đa 90
     ngày); `revokeToken` đặt `revoked: true`; `listRxHistory` tối đa 20 lần.
   - `src/types/firestore.ts`: thêm `version`, `objective | null`,
@@ -86,8 +87,7 @@ Cập nhật: 2026-12-06 08:22 UTC (refraction-001)
     tròng, trường điều kiện, hướng dẫn; nút **Lưu khúc xạ** và **In đơn kính
     (A4)**. Khi in hỏi 30/90 ngày, sinh QR SVG local bằng `qrcode` (thêm
     dependency này; không gọi api.qrserver.com), URL chỉ
-    `https://<domain>/#/lookup?t=<tokenId>`. Offline ẩn QR, báo "Chưa có mạng
-    để kích hoạt QR" và vẫn in đơn giấy.
+    `https://<domain>/#/lookup?t=<tokenId>`. Nút in khóa khi mất mạng.
   - `src/core/printEngine/index.ts`: `buildLookupUrl`, `renderQrSvg`,
     `printGlassesRx` — khung in A4 client-side, tiêu đề từ `clinicInfo`, dòng
     "Quét mã để xem bệnh án/đơn kính — Hiệu lực đến DD/MM/YYYY".
@@ -96,10 +96,37 @@ Cập nhật: 2026-12-06 08:22 UTC (refraction-001)
     lensType ngoài enum, axis 181, cấm xóa refraction) pass trên Emulator
     (JRE Temurin 21 ở `/tmp/opencode`, cổng 18080 tạm).
 
+- **clinic-fix-001 (2026-12-06):** vá lỗi thật theo plan-neon-reconcile (phần CHẤP NHẬN phía khám).
+  - **ONLINE-ONLY theo quyết định user 6/12/2026 (thay offline-tolerant cũ):**
+    gỡ Firestore offline persistence, `fromCache`, badge “chờ đồng bộ” và mọi
+    hàng đợi ghi offline; mất mạng hiện banner đỏ + khóa mọi nút lưu/in.
+    Auth dùng `indexedDBLocalPersistence` + `browserLocalPersistence`; App Lock
+    Overlay 30 phút giữ phiên, mở khóa bằng `reauthenticateWithCredential` chỉ
+    khi online. `handleSignOut` signOut rồi reload.
+  - VA nới tự do ≤30 ký tự; chỉ chặn chuỗi dạng ngày + ký tự điều khiển; gợi ý
+    datalist và `maxLength=30` mọi ô VA. Thêm hàng **BCVA** `bcOd/bcOs` +
+    `bcVaSource` (manual/finalRx), chưa tự đồng bộ từ Final Rx.
+  - Encounter bỏ `doctorNote`, thêm `treatmentPlan` + `internalDoctorNote`
+    (≤2000 ký tự; ghi chú nội bộ viền đứt hổ phách, không in/không vào QR).
+    `validSharePayload` chặn `internalDoctorNote` và PII
+    (`patient.phone/address/nationalId/guardian`).
+  - Khám thực thể gộp đúng 9 bộ phận (`irisPupil`, thêm `motilityOrbit`) +
+    `exam.otherFindings`; nút “Chép OD → OS” và “→” từng dòng có xác nhận,
+    Hoàn tác trong phiên.
+  - Đơn thuốc: `PrescriptionItem.lineId` + `medicineId|null`, route
+    OD/OS/OU/PO/OTHER; `Medicine.defaultFrequency/defaultEye`; autocomplete
+    điền đủ trường (vá thiếu `defaultFrequency`). Encounter thêm `weightKg` +
+    `patientAgeMonths`; trẻ <72 tháng thiếu cân nặng bị validator + Rules chặn
+    cứng. `Guardian.nationalId` tùy chọn; form tiếp nhận có ô địa chỉ/CCCD.
+  - Test: **59 unit** (thêm VA mới, cân nặng, xóa dòng theo lineId) và
+    **52 Rules** (thêm VA 30 ký tự/ngày, share payload PII, 2 item cùng
+    medicineId, trẻ thiếu/đủ cân nặng) pass trên Emulator (JRE Temurin 21 ở
+    `/tmp/opencode`, cổng 18080 tạm).
+
 ## Chưa xong
 
 - Dell5468 không có Java hệ thống; Rules test chạy được bằng JRE Temurin 21
-  portable ở `/tmp/opencode` (48/48 pass sau refraction-001). Vẫn cần CI xác
+  portable ở `/tmp/opencode` (52/52 pass sau clinic-fix-001). Vẫn cần CI xác
   nhận lại và nên cài Java cố định trên máy.
 - Cổng tra cứu `/#/lookup?t=` vẫn là placeholder: task refraction-001 mới tạo
   token + QR, chưa đọc payload/khôi phục bệnh án.
@@ -119,10 +146,11 @@ Cập nhật: 2026-12-06 08:22 UTC (refraction-001)
 
 ## Ghi chú tài liệu
 
-- `docs/design-neon-2026-12-06.md` **không sửa**: đây là bản lưu thiết kế Neon
-  gốc, Phần A là lịch sử; mục "Quyết định chốt" ở cuối file + Phần B đã ghi
-  quyết định thắng Phần A (dùng `slot_counters`). Việc còn tên collection cũ
-  trong file này là chủ ý, không phải sót.
+- `docs/design-neon-2026-12-06.md` hầu như **không sửa**: đây là bản lưu thiết
+  kế Neon gốc, Phần A là lịch sử; mục "Quyết định chốt" ở cuối file + Phần B đã
+  ghi quyết định thắng Phần A (dùng `slot_counters`). Việc còn tên collection cũ
+  trong file này là chủ ý, không phải sót. Ngoại lệ 6/12/2026: đã sửa các vị trí
+  Google Sign-In → Email/Password thuần và ghi ONLINE-ONLY thay offline-tolerant.
 
 ## Cần quyết
 

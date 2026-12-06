@@ -142,34 +142,41 @@ function encounterData(overrides: Record<string, unknown> = {}) {
       ccOs: '10/10',
       phOd: '',
       phOs: '',
+      bcOd: '',
+      bcOs: '',
+      bcVaSource: { od: 'finalRx', os: 'finalRx' },
     },
     iop: { od: 16, os: 16, method: 'Tonopen' },
     exam: {
       od: {
-        eyelids: '',
+        eyelidLacrimal: '',
         conjunctiva: '',
         cornea: '',
         anteriorChamber: '',
-        iris: '',
-        pupil: '',
+        irisPupil: '',
         lens: '',
         vitreous: '',
         fundus: '',
+        motilityOrbit: '',
       },
       os: {
-        eyelids: '',
+        eyelidLacrimal: '',
         conjunctiva: '',
         cornea: '',
         anteriorChamber: '',
-        iris: '',
-        pupil: '',
+        irisPupil: '',
         lens: '',
         vitreous: '',
         fundus: '',
+        motilityOrbit: '',
       },
+      otherFindings: '',
     },
     diagnoses: [],
-    doctorNote: '',
+    treatmentPlan: '',
+    internalDoctorNote: '',
+    weightKg: null,
+    patientAgeMonths: 420,
     followUpDate: null,
     hasRefraction: false,
     hasPrescription: false,
@@ -191,6 +198,7 @@ function prescriptionData(overrides: Record<string, unknown> = {}) {
     doctorName: 'BS Ngô Hữu Thế',
     items: [
       {
+        lineId: 'line-1',
         medicineId: 'med-1',
         name: 'Nước muối sinh lý',
         activeIngredient: 'NaCl 0.9%',
@@ -266,7 +274,7 @@ function tokenData(overrides: Record<string, unknown> = {}) {  return {
         diagnoses: [],
         finalRx: null,
         prescriptionItems: [],
-        doctorNote: '',
+        treatmentPlan: '',
       },
       history: [],
     },
@@ -940,8 +948,13 @@ describe('clinic-001: tiếp nhận + khám lâm sàng + đơn thuốc', () => {
 
   it('staff không được sửa đơn thuốc; chỉ bác sĩ được ghi', async () => {
     await testEnv.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore()
       await setDoc(
-        doc(context.firestore(), 'prescriptions', 'encounter-1'),
+        doc(db, 'encounters', 'encounter-1'),
+        encounterData({ patientAgeMonths: 420, weightKg: null }),
+      )
+      await setDoc(
+        doc(db, 'prescriptions', 'encounter-1'),
         prescriptionData(),
       )
     })
@@ -1103,6 +1116,134 @@ describe('refraction-001: khúc xạ + share token QR', () => {
 
     await assertFails(
       deleteDoc(doc(staffDb(), 'refractions', 'encounter-rx')),
+    )
+  })
+})
+
+describe('clinic-fix-001: VA mở rộng, BCVA, ghi chú nội bộ, đơn thuốc', () => {
+  function vaWith(overrides: Record<string, unknown> = {}) {
+    return {
+      ucOd: '10/10',
+      ucOs: '10/10',
+      ccOd: '',
+      ccOs: '',
+      phOd: '',
+      phOs: '',
+      bcOd: '12/10',
+      bcOs: '',
+      bcVaSource: { od: 'manual', os: 'finalRx' },
+      ...overrides,
+    }
+  }
+
+  it('VA tự do 30 ký tự pass; ngày/quá dài bị chặn', async () => {
+    await assertSucceeds(
+      setDoc(
+        doc(staffDb(), 'encounters', 'enc-va-free'),
+        encounterData({ va: vaWith({ ucOd: 'a'.repeat(30) }) }),
+      ),
+    )
+
+    for (const bad of [
+      '2026-12-06',
+      '06/12/2026',
+      '10/10/10',
+      'Oct 10 2026',
+      'a'.repeat(31),
+    ]) {
+      await assertFails(
+        setDoc(
+          doc(staffDb(), 'encounters', 'enc-va-bad'),
+          encounterData({ va: vaWith({ ucOd: bad }) }),
+        ),
+      )
+    }
+  })
+
+  it('share payload chứa PII/ghi chú nội bộ = deny', async () => {
+    const token = 'k'.repeat(43)
+    const base = tokenData()
+
+    await assertFails(
+      setDoc(
+        doc(staffDb(), 'share_tokens', token),
+        {
+          ...base,
+          payload: {
+            ...base.payload,
+            patient: { ...base.payload.patient, phone: '0912345678' },
+          },
+        },
+      ),
+    )
+    await assertFails(
+      setDoc(
+        doc(staffDb(), 'share_tokens', token),
+        {
+          ...base,
+          payload: {
+            ...base.payload,
+            encounter: {
+              ...base.payload.encounter,
+              internalDoctorNote: 'ghi chú riêng',
+            },
+          },
+        },
+      ),
+    )
+    await assertSucceeds(
+      setDoc(doc(staffDb(), 'share_tokens', token), base),
+    )
+  })
+
+  it('2 item cùng medicineId khác lineId/eye/dosage = pass', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), 'encounters', 'encounter-1'),
+        encounterData({ patientAgeMonths: 420, weightKg: null }),
+      )
+    })
+
+    const base = prescriptionData()
+    const first = base.items[0] as Record<string, unknown>
+    await assertSucceeds(
+      setDoc(
+        doc(doctorDb(), 'prescriptions', 'encounter-1'),
+        {
+          ...base,
+          items: [
+            first,
+            { ...first, lineId: 'line-2', eye: 'OS', dosage: '2 giọt' },
+          ],
+        },
+      ),
+    )
+  })
+
+  it('trẻ < 72 tháng thiếu weightKg = deny; đủ weightKg = pass', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore()
+      await setDoc(
+        doc(db, 'encounters', 'enc-child-no-weight'),
+        encounterData({ patientAgeMonths: 24, weightKg: null }),
+      )
+      await setDoc(
+        doc(db, 'encounters', 'enc-child-weight'),
+        encounterData({ patientAgeMonths: 24, weightKg: 12.5 }),
+      )
+    })
+
+    await assertFails(
+      setDoc(
+        doc(doctorDb(), 'prescriptions', 'enc-child-no-weight'),
+        prescriptionData({ encounterId: 'enc-child-no-weight' }),
+      ),
+    )
+    await assertSucceeds(
+      setDoc(
+        doc(doctorDb(), 'prescriptions', 'enc-child-weight'),
+        prescriptionData({ encounterId: 'enc-child-weight' }),
+      ),
     )
   })
 })

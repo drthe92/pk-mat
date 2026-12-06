@@ -7,7 +7,7 @@ Log gốc: `pk-mat-design-neon.log`, `pk-mat-design-neon-supplement.log`. Prompt
 ## Quyết định đã chốt (user, 6/12/2026) — thắng mọi điểm trái ngược trong Phần A
 1. **Project Firebase mới riêng cho PK, KHÔNG dùng chung project app.matcauvong.com** — tách billing, tách quyền, tách dữ liệu bệnh nhân khỏi app vision-therapy. Không tái dùng config Firebase của app.matcauvong.com.
 2. **Single-operator: 1 người làm 3 vai** (tiếp đón + bác sĩ + chuyên viên khúc xạ), bác sĩ chạy một mình. Không phân quyền phức tạp nhiều nhân viên: 1 tài khoản staff duy nhất, luồng 1 người liền mạch, vẫn tách rõ staff vs bệnh nhân tra cứu, chừa chỗ thêm roles sau này.
-3. **Offline: offline-tolerant, KHÔNG local-first.** Khám / kê đơn / khúc xạ offline được (Firestore persistence + PWA, in PDF client-side); đặt lịch và tra cứu bệnh nhân chỉ chốt khi online; ghi offline cần UI "chờ đồng bộ" + retry vì có thể bị server reject khi sync; không đăng nhập mới khi offline.
+3. **Offline: offline-tolerant, KHÔNG local-first.** ~~Khám / kê đơn / khúc xạ offline được (Firestore persistence + PWA, in PDF client-side); đặt lịch và tra cứu bệnh nhân chỉ chốt khi online; ghi offline cần UI "chờ đồng bộ" + retry vì có thể bị server reject khi sync; không đăng nhập mới khi offline.~~ **ĐÃ THAY 6/12/2026: ONLINE-ONLY — mất mạng là dừng khám; gỡ Firestore offline persistence và mọi hàng đợi ghi offline, chỉ giữ banner cảnh báo + khóa thao tác ghi.**
 4. **Module kho/bán hàng (Inventory_Optical + Transactions): để Phase 2**, không làm ở Phase 1 (Neon quyết, Phần B §4).
 
 ## Lưu ý khi đọc
@@ -99,7 +99,7 @@ Dựa trên tài liệu [ARCHITECTURE_BRIEF.md](file:///home/thebom/pk-mat/ARCHI
                                 v
 +---------------------------------------------------------------+
 |             FIREBASE (Gói Spark - 0 Cloud Functions)          |
-|  - Firebase Auth: Email/Pass hoặc Google (Staff/Doctor)       |
+|  - Firebase Auth: Email/Password thuần (Staff/Doctor)          |
 |                   Anonymous Auth ẩn (Khách đặt lịch)          |
 |  - App Check: reCAPTCHA v3 (chặn bot gọi API ngoài app)       |
 |  - Cloud Firestore (region: asia-southeast1 Singapore)        |
@@ -225,9 +225,9 @@ Dựa trên tài liệu [ARCHITECTURE_BRIEF.md](file:///home/thebom/pk-mat/ARCHI
 ## 4. Auth và phân quyền
 
 ### 1. Đăng nhập Nhân viên / Bác sĩ
-- Dùng **Firebase Auth (Email + Password)** (tắt hoàn toàn self-signup; chỉ Admin tạo tài khoản qua Firebase Console hoặc Admin CLI trên `dell5468`). Có thể bật thêm **Google Sign-In** cho email đã được whitelist sẵn trong `users/{uid}` để hưởng 2FA miễn phí của Google.
+- Dùng **Firebase Auth (Email + Password)**, KHÔNG Google Sign-In (user chốt 6/12/2026); tắt hoàn toàn self-signup, chỉ Admin tạo tài khoản qua Firebase Console hoặc Admin CLI trên `dell5468`. Mật khẩu staff ≥ 16 ký tự.
 - **Bảo vệ máy dùng chung tại phòng khám:**
-  - Dùng `browserSessionPersistence` (đóng trình duyệt tự đăng xuất) kết hợp **tự động khóa màn hình / đăng xuất sau 30 phút không thao tác**.
+  - Phiên staff bền bằng `indexedDBLocalPersistence` + `browserLocalPersistence`; sau 30 phút không thao tác thì **App Lock Overlay** khóa màn hình (giữ phiên Auth), mở khóa bằng `reauthenticateWithCredential` và **chỉ khi online**.
   - **Bỏ hẳn cách lưu `current_Encounter_ID` vĩnh viễn trong `localStorage`** như hệ cũ; ngữ cảnh bệnh nhân đang khám đi theo URL route (`/#/clinical/<encounterId>`) và React memory state.
 - **Tách quyền 3 mức:**
   - `admin` (bác sĩ chủ PK): toàn quyền + quản lý tài khoản + cấu hình lịch nghỉ + xem audit log.
@@ -604,7 +604,7 @@ Dưới đây là phần **DELTA** cập nhật cho bản thiết kế kiến tr
 ## 8. Single-operator
 
 - **Auth & Phân quyền tinh gọn:**
-  - **1 tài khoản Staff duy nhất** cho bác sĩ (Email + Password kèm **2FA/MFA** hoặc Google Sign-In khóa cứng 1 tài khoản), **tắt hoàn toàn tự đăng ký (Self Sign-up)**.
+  - **1 tài khoản Staff duy nhất** cho bác sĩ (**Email + Password thuần**, mật khẩu ≥16 ký tự + App Lock Overlay 30 phút; KHÔNG Google Sign-In — user chốt 6/12/2026), **tắt hoàn toàn tự đăng ký (Self Sign-up)**.
   - Vẫn tách rạch ròi 3 vùng truy cập:
     1. **Công khai đặt lịch (`/dat-lich`):** không cần đăng nhập, chỉ đọc slot mở và gửi yêu cầu đặt lịch (qua endpoint có rate-limit/App Check), không đọc được dữ liệu BN hay danh sách khách khác.
     2. **Tra cứu BN (`/tra-cuu`, nếu giữ):** chỉ truy cập đúng 1 lượt khám qua token ngẫu nhiên 256-bit có thời hạn, không đọc trực tiếp collection EMR.

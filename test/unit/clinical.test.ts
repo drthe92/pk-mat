@@ -6,11 +6,14 @@ import {
   isValidIop,
   isValidPhoneNumber,
   isValidVaValue,
+  isValidWeightKg,
   matchesNamePrefix,
   normalizePhoneNumber,
   normalizeSearchName,
+  removePrescriptionLine,
   validateEncounterVitals,
   validatePatientDraft,
+  validatePrescriptionWeight,
   type PatientDraft,
 } from '../../src/core/validators/clinical'
 
@@ -44,32 +47,71 @@ describe('SĐT Việt Nam', () => {
 })
 
 describe('thị lực (VA) luôn là chuỗi', () => {
-  it('nhận các định dạng nhãn khoa chuẩn', () => {
+  it('nhận các định dạng nhãn khoa tự do (kể cả LogMAR/CF/HM/LP/NLP)', () => {
     for (const value of [
       '10/10',
+      '12/10',
+      '15/10',
       '5/10',
-      '20/20',
-      '10/10 +1',
+      'LogMAR 0.1',
+      'ĐNT 0,5m',
       'ĐNT 2m',
-      'DNT 50cm',
       'BBT',
-      'ST(+)',
-      'ST(-)',
+      'AS (+)',
+      'AS (-)',
+      'CF 1m',
+      'HM',
+      'LP',
+      'NLP',
       'Không hợp tác',
-      'KHT',
-      '1.0',
+      'a'.repeat(30),
       '',
     ]) {
       expect(isValidVaValue(value), value).toBe(true)
     }
   })
 
-  it('chặn số, chuỗi ngày và quá 20 ký tự', () => {
+  it('chặn số, chuỗi dạng ngày và quá 30 ký tự', () => {
     expect(isValidVaValue(10)).toBe(false)
     expect(isValidVaValue('2026-12-06')).toBe(false)
     expect(isValidVaValue('06/12/2026')).toBe(false)
     expect(isValidVaValue('10/10/10')).toBe(false)
-    expect(isValidVaValue('a'.repeat(21))).toBe(false)
+    expect(isValidVaValue('Oct 10 2026')).toBe(false)
+    expect(isValidVaValue('a'.repeat(31))).toBe(false)
+  })
+
+  it('chặn ký tự điều khiển', () => {
+    expect(isValidVaValue('10/10\u0000')).toBe(false)
+  })
+})
+
+describe('cân nặng khi kê đơn', () => {
+  it('chấp nhận > 0, ≤ 250, tối đa 1 chữ số thập phân', () => {
+    expect(isValidWeightKg(12.5)).toBe(true)
+    expect(isValidWeightKg(0.1)).toBe(true)
+    expect(isValidWeightKg(250)).toBe(true)
+    expect(isValidWeightKg(12.55)).toBe(false)
+    expect(isValidWeightKg(0)).toBe(false)
+    expect(isValidWeightKg(251)).toBe(false)
+    expect(isValidWeightKg(Number.NaN)).toBe(false)
+  })
+
+  it('trẻ < 72 tháng bắt buộc cân nặng; người lớn tùy chọn', () => {
+    expect(validatePrescriptionWeight('2024-06-01', null, NOW)).toBeTruthy()
+    expect(validatePrescriptionWeight('2024-06-01', 12.5, NOW)).toBeNull()
+    expect(validatePrescriptionWeight('1990-01-01', null, NOW)).toBeNull()
+  })
+})
+
+describe('xóa dòng đơn thuốc theo lineId', () => {
+  it('không làm mất dòng còn lại dù trùng medicineId', () => {
+    const rows = [
+      { lineId: 'a1', medicineId: 'med-1', eye: 'OD' },
+      { lineId: 'b2', medicineId: 'med-1', eye: 'OS' },
+    ]
+    expect(removePrescriptionLine(rows, 'a1')).toEqual([
+      { lineId: 'b2', medicineId: 'med-1', eye: 'OS' },
+    ])
   })
 })
 
@@ -170,21 +212,25 @@ describe('validateEncounterVitals', () => {
           ccOs: '',
           phOd: '',
           phOs: '',
+          bcOd: '',
+          bcOs: '',
         },
         iop: { od: null, os: null },
       }),
     ).toEqual({})
   })
 
-  it('báo lỗi VA kiểu số và IOP ngoài dải', () => {
+  it('báo lỗi VA dạng ngày và IOP ngoài dải', () => {
     const errors = validateEncounterVitals({
       va: {
         ucOd: '10/10',
-        ucOs: 'abc',
+        ucOs: '2026-12-06',
         ccOd: '',
         ccOs: '',
         phOd: '',
         phOs: '',
+        bcOd: '',
+        bcOs: '',
       },
       iop: { od: 95, os: 16 },
     })

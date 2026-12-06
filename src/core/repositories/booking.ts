@@ -48,7 +48,8 @@ import type {
 } from '../../types/firestore'
 
 export const SLOT_FULL_MESSAGE = 'Khung giờ vừa đầy, vui lòng chọn giờ khác'
-export const OFFLINE_MESSAGE = 'Đặt lịch cần kết nối mạng'
+export const OFFLINE_MESSAGE =
+  'Mất kết nối mạng — hệ thống tạm dừng, vui lòng kết nối lại'
 export const CLOSED_MESSAGE = 'Ngày hoặc khung giờ này phòng khám nghỉ'
 
 export type BookingErrorCode =

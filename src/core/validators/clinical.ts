@@ -16,27 +16,28 @@ import {
   normalizePhone,
 } from './booking'
 
-export const VA_MAX_LENGTH = 20
+export const VA_MAX_LENGTH = 30
 export const IOP_MIN = 0
 export const IOP_MAX = 80
-/** Ngưỡng tuổi bắt buộc người giám hộ (tháng). */
+export const WEIGHT_MIN = 0
+export const WEIGHT_MAX = 250
+/** Ngưỡng tuổi bắt buộc người giám hộ / cân nặng khi kê đơn (tháng). */
 export const GUARDIAN_AGE_MONTHS = 72
 export const MAX_FULL_NAME_LENGTH = 120
 export const MAX_GUARDIAN_NAME_LENGTH = 120
 export const MAX_RELATION_LENGTH = 60
+export const MAX_TEXT_NOTE_LENGTH = 2000
 
 /*
- * VA — các định dạng nhãn khoa được chấp nhận. Giá trị rỗng hợp lệ (chưa đo).
- * Không chấp nhận chuỗi ngày ISO/Việt (YYYY-MM-DD, DD/MM/YYYY).
+ * VA — không còn whitelist cứng; chỉ chặn chuỗi dạng ngày và ký tự điều khiển.
+ * Giá trị rỗng hợp lệ (chưa đo). Giới hạn 30 ký tự.
  */
-const VA_DEC_10 = /^([1-9]|10)\/10(\s*[+-][1-3])?$/
-const VA_SNELLEN_20 =
-  /^20\/(10|15|20|25|30|40|50|60|70|80|100|200|400)(\s*[+-][1-3])?$/
-const VA_DECIMAL = /^(0\.\d{1,2}|1\.[025]|1\.0|1)$/
-const VA_LOW_VISION = /^(đnt|dnt)\s*\d+(\.\d+)?\s*(m|cm)$/i
-const VA_BBT = /^bbt(\s*\d+(\.\d+)?\s*(m|cm))?$/i
-const VA_ST = /^(st|as)\([+-]\)(\s+.{1,12})?$/i
-const VA_FIXED = ['kht', 'không hợp tác', 'mù', 'không đo được']
+const VA_ISO_DATE = /\d{4}-\d{2}-\d{2}/
+const VA_SLASH_DATE = /^\d{1,4}\/\d{1,2}\/\d{1,4}$/
+const VA_ENGLISH_MONTH =
+  /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b/i
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
 
 export function isValidPhoneNumber(value: unknown): value is string {
   return isValidPhone(value)
@@ -47,24 +48,37 @@ export function normalizePhoneNumber(value: string): string {
   return normalizePhone(value)
 }
 
-/** Thị lực hợp lệ: rỗng hoặc đúng một trong các dạng chuẩn, ≤ 20 ký tự. */
+/**
+ * Thị lực hợp lệ: rỗng, hoặc chuỗi ≤ 30 ký tự không phải ngày / ký tự điều
+ * khiển. Chấp nhận mọi cách ghi nhãn khoa (10/10, 12/10, LogMAR 0.1,
+ * ĐNT 0,5m, AS (+), CF 1m, HM, LP, NLP…).
+ */
 export function isValidVaValue(value: unknown): value is string {
   if (typeof value !== 'string') return false
   const raw = value.trim()
   if (raw.length === 0) return true
   if (raw.length > VA_MAX_LENGTH) return false
+  if (CONTROL_CHARS.test(raw)) return false
+  if (VA_ISO_DATE.test(raw)) return false
+  if (VA_SLASH_DATE.test(raw)) return false
+  if (VA_ENGLISH_MONTH.test(raw)) return false
+  return true
+}
 
-  const lower = raw.toLowerCase()
-  if (VA_FIXED.includes(lower)) return true
+/** Cân nặng hợp lệ: > 0, ≤ 250 kg, tối đa 1 chữ số thập phân. */
+export function isValidWeightKg(value: unknown): value is number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return false
+  if (value <= WEIGHT_MIN || value > WEIGHT_MAX) return false
+  const scaled = value * 10
+  return Math.abs(scaled - Math.round(scaled)) < 1e-9
+}
 
-  return (
-    VA_DEC_10.test(raw) ||
-    VA_SNELLEN_20.test(raw) ||
-    VA_DECIMAL.test(raw) ||
-    VA_LOW_VISION.test(lower) ||
-    VA_BBT.test(lower) ||
-    VA_ST.test(lower)
-  )
+/** Xóa 1 dòng đơn thuốc theo lineId; không đụng dòng khác. */
+export function removePrescriptionLine<T extends { lineId: string }>(
+  rows: T[],
+  lineId: string,
+): T[] {
+  return rows.filter((row) => row.lineId !== lineId)
 }
 
 /** Nhãn áp hợp lệ: số hữu hạn trong [0, 80] mmHg. */
@@ -77,7 +91,7 @@ export function isValidIop(value: unknown): value is number {
   )
 }
 
-/** Giám hộ hợp lệ: đủ tên, quan hệ, SĐT VN 10 số. */
+/** Giám hộ hợp lệ: đủ tên, quan hệ, SĐT VN 10 số; CCCD tùy chọn 9/12 số. */
 export function isValidGuardian(value: unknown): value is Guardian {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return false
@@ -86,6 +100,7 @@ export function isValidGuardian(value: unknown): value is Guardian {
   const name = guardian.name
   const relation = guardian.relation
   const phone = guardian.phone
+  const nationalId = guardian.nationalId
 
   return (
     typeof name === 'string' &&
@@ -95,7 +110,9 @@ export function isValidGuardian(value: unknown): value is Guardian {
     relation.trim().length >= 1 &&
     relation.trim().length <= MAX_RELATION_LENGTH &&
     typeof phone === 'string' &&
-    isValidPhone(phone)
+    isValidPhone(phone) &&
+    (nationalId == null ||
+      (typeof nationalId === 'string' && /^(\d{9}|\d{12})$/.test(nationalId)))
   )
 }
 
@@ -230,6 +247,8 @@ export interface EncounterVitals {
     ccOs: string
     phOd: string
     phOs: string
+    bcOd: string
+    bcOs: string
   }
   iop: { od: number | null; os: number | null }
 }
@@ -238,19 +257,30 @@ export type EncounterVitalsErrors = Partial<
   Record<'va' | 'iop', string>
 >
 
-/** Kiểm tra 6 trường VA và 2 mắt IOP; bỏ trống VA/IOP vẫn hợp lệ. */
+const VA_FIELDS = [
+  'ucOd',
+  'ucOs',
+  'ccOd',
+  'ccOs',
+  'phOd',
+  'phOs',
+  'bcOd',
+  'bcOs',
+] as const
+
+/** Kiểm tra các trường VA và 2 mắt IOP; bỏ trống VA/IOP vẫn hợp lệ. */
 export function validateEncounterVitals(
   values: EncounterVitals,
 ): EncounterVitalsErrors {
   const errors: EncounterVitalsErrors = {}
 
-  const vaInvalid = Object.values(values.va).some(
-    (value) => !isValidVaValue(value),
+  const vaInvalid = VA_FIELDS.some(
+    (key) => !isValidVaValue(values.va[key]),
   )
   if (vaInvalid) {
     errors.va =
-      `Thị lực phải là chuỗi ≤ ${VA_MAX_LENGTH} ký tự (10/10, 5/10, 20/20, ` +
-      'ĐNT 2m, BBT, ST(+), ST(-), Không hợp tác…).'
+      `Thị lực phải là chuỗi ≤ ${VA_MAX_LENGTH} ký tự, không phải ngày ` +
+      '(10/10, 15/10, LogMAR 0.1, ĐNT 0,5m, AS (+), CF 1m, HM, LP, NLP…).'
   }
 
   const iopInvalid = [values.iop.od, values.iop.os].some(
@@ -261,4 +291,21 @@ export function validateEncounterVitals(
   }
 
   return errors
+}
+
+/** Lỗi cân nặng khi kê đơn: bắt buộc trẻ < 72 tháng. */
+export function validatePrescriptionWeight(
+  dob: IsoDate,
+  weightKg: number | null,
+  now: Date = new Date(),
+): string | null {
+  const months = ageInMonths(dob, now)
+  const isChild = months !== null && months < GUARDIAN_AGE_MONTHS
+  if (weightKg !== null && !isValidWeightKg(weightKg)) {
+    return `Cân nặng phải > 0 và ≤ ${WEIGHT_MAX} kg (tối đa 1 chữ số thập phân).`
+  }
+  if (isChild && weightKg === null) {
+    return 'Bệnh nhi dưới 72 tháng bắt buộc nhập cân nặng trước khi kê đơn.'
+  }
+  return null
 }

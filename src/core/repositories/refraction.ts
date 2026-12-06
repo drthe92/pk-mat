@@ -6,7 +6,7 @@
  * - `refractions/{encounterId}` tách document riêng khỏi encounter để KTV khúc
  *   xạ và bác sĩ không đè nhau (design-neon §7).
  * - Optimistic locking mềm: `version` +1 mỗi lần lưu; lệch báo "Hồ sơ vừa được
- *   sửa, tải bản mới". Không transaction để vẫn lưu được khi offline.
+ *   sửa, tải bản mới". ONLINE-ONLY: mất mạng là dừng, không xếp hàng ghi.
  * - QR dùng capability link `share_tokens/{tokenId}`; token 192-bit base64url,
  *   mặc định 30 ngày, đơn kính in có thể chọn 90 ngày.
  * - Token chỉ chứa URL `.../#/lookup?t=<tokenId>` — không có PII trong URL.
@@ -72,7 +72,7 @@ function mapFirestoreError(error: unknown): ClinicError {
   if (isOfflineError(error)) {
     return new ClinicError(
       'offline',
-      'Mất kết nối — thay đổi sẽ được đồng bộ khi có mạng lại.',
+      'Mất kết nối mạng — hệ thống tạm dừng, vui lòng kết nối lại.',
     )
   }
   if (isPermissionDenied(error)) {
@@ -94,10 +94,6 @@ function currentUser() {
     )
   }
   return user
-}
-
-function browserIsOffline(): boolean {
-  return typeof navigator !== 'undefined' && navigator.onLine === false
 }
 
 function toWithId<T>(snapshot: {
@@ -189,8 +185,7 @@ export interface RefractionSaveInput {
 /**
  * Ghi `refractions/{encounterId}` với optimistic locking mềm.
  * `baseVersion = 0` khi chưa có document; lưu lần đầu tạo `version = 1`.
- * Khi offline, bỏ qua kiểm tra version (không đọc được server) và để Firestore
- * xếp hàng ghi — UI hiện "Đang offline — chờ đồng bộ".
+ * ONLINE-ONLY: đọc/ghi phải tới được server; mất mạng trả lỗi ngay.
  */
 export async function saveRefraction(
   encounterId: string,
@@ -203,13 +198,11 @@ export async function saveRefraction(
   const encounterRef = doc(db, 'encounters', encounterId)
 
   let existing: Refraction | null = null
-  let skipVersionCheck = false
   try {
     const snapshot = await getDoc(refractionRef)
     if (snapshot.exists()) existing = snapshot.data() as Refraction
   } catch (error) {
-    if (!isOfflineError(error)) throw mapFirestoreError(error)
-    skipVersionCheck = true
+    throw mapFirestoreError(error)
   }
 
   const serverVersion = existing
@@ -217,11 +210,11 @@ export async function saveRefraction(
       ? existing.version
       : 1
     : 0
-  if (!skipVersionCheck && serverVersion !== baseVersion) {
+  if (serverVersion !== baseVersion) {
     throw new ClinicError('version_conflict', VERSION_CONFLICT_MESSAGE)
   }
 
-  const nextVersion = (skipVersionCheck ? baseVersion : serverVersion) + 1
+  const nextVersion = serverVersion + 1
   const payload = {
     encounterId,
     patientId: data.patientId,
@@ -246,36 +239,22 @@ export async function saveRefraction(
         createdAt: serverTimestamp(),
       })
 
-  if (browserIsOffline()) {
-    // Không chặn UI chờ server; Firestore tự đẩy lên khi có mạng lại.
-    write.catch((error) =>
-      console.warn('[refraction] Chờ đồng bộ khúc xạ', error),
-    )
-  } else {
-    try {
-      await write
-    } catch (error) {
-      throw mapFirestoreError(error)
-    }
+  try {
+    await write
+  } catch (error) {
+    throw mapFirestoreError(error)
   }
 
   // Cập nhật cờ hiển thị; không đụng version encounter để saveEncounter không lệch.
-  const flagWrite = updateDoc(encounterRef, {
-    hasRefraction: true,
-    updatedAt: serverTimestamp(),
-    updatedBy: user.uid,
-  })
-  if (browserIsOffline()) {
-    flagWrite.catch((error) =>
-      console.warn('[refraction] Chờ đồng bộ cờ hasRefraction', error),
-    )
-  } else {
-    try {
-      await flagWrite
-    } catch (error) {
-      // Khúc xạ đã lưu; lỗi cờ không được làm mất dữ liệu.
-      console.warn('[refraction] Không cập nhật được hasRefraction', error)
-    }
+  try {
+    await updateDoc(encounterRef, {
+      hasRefraction: true,
+      updatedAt: serverTimestamp(),
+      updatedBy: user.uid,
+    })
+  } catch (error) {
+    // Khúc xạ đã lưu; lỗi cờ không được làm mất dữ liệu.
+    console.warn('[refraction] Không cập nhật được hasRefraction', error)
   }
 
   const now = new Date()
@@ -355,8 +334,7 @@ export async function createShareToken(
     )
     existingId = snapshot.docs[0]?.id ?? null
   } catch (error) {
-    if (!isOfflineError(error)) throw mapFirestoreError(error)
-    // Offline: UI đã chặn tạo QR; nếu vẫn gọi thì tạo token mới khi có mạng.
+    throw mapFirestoreError(error)
   }
 
   if (existingId) {

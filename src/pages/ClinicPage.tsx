@@ -26,13 +26,16 @@ import {
 import {
   ageInMonths,
   isGuardianRequired,
+  isValidWeightKg,
   LENS_TYPES,
   LENS_TYPE_LABELS,
   lensFieldVisibility,
   normalizePhone,
   normalizeSearchName,
+  removePrescriptionLine,
   validateEncounterVitals,
   validatePatientDraft,
+  validatePrescriptionWeight,
   validateRefraction,
   type PatientDraft,
   type PatientDraftErrors,
@@ -54,6 +57,7 @@ import type {
   ObjectiveRefraction,
   OldRefraction,
   PrescriptionItem,
+  PrescriptionRoute,
   Refraction,
   RefractionEye,
   ShareTokenPayload,
@@ -64,15 +68,15 @@ const FIELD_CLASS =
   'mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm outline-none transition focus:border-teal-500 focus:ring-2 focus:ring-teal-100 disabled:bg-slate-50 disabled:text-slate-400'
 
 const EXAM_FIELDS: Array<{ key: keyof EyeFindings; label: string }> = [
-  { key: 'eyelids', label: 'Mi mắt & Lệ bộ' },
+  { key: 'eyelidLacrimal', label: 'Mi mắt & Lệ bộ' },
   { key: 'conjunctiva', label: 'Kết mạc' },
   { key: 'cornea', label: 'Giác mạc' },
   { key: 'anteriorChamber', label: 'Tiền phòng' },
-  { key: 'iris', label: 'Mống mắt' },
-  { key: 'pupil', label: 'Đồng tử' },
+  { key: 'irisPupil', label: 'Mống mắt & Đồng tử' },
   { key: 'lens', label: 'Thể thủy tinh' },
   { key: 'vitreous', label: 'Dịch kính' },
   { key: 'fundus', label: 'Đáy mắt' },
+  { key: 'motilityOrbit', label: 'Vận nhãn & Hốc mắt' },
 ]
 
 const EYE_OPTIONS: Array<{ value: Eye; label: string }> = [
@@ -81,30 +85,64 @@ const EYE_OPTIONS: Array<{ value: Eye; label: string }> = [
   { value: 'OU', label: 'Hai mắt (OU)' },
 ]
 
+const RX_ROUTE_OPTIONS: Array<{ value: PrescriptionRoute; label: string }> = [
+  { value: 'OD', label: 'Mắt phải (OD)' },
+  { value: 'OS', label: 'Mắt trái (OS)' },
+  { value: 'OU', label: 'Hai mắt (OU)' },
+  { value: 'PO', label: 'Uống (PO)' },
+  { value: 'OTHER', label: 'Khác' },
+]
+
+const VA_SUGGESTIONS = [
+  '10/10',
+  '12/10',
+  '8/10',
+  '5/10',
+  '1/10',
+  'ĐNT 0,5m',
+  'ĐNT 2m',
+  'BBT',
+  'AS (+)',
+  'AS (-)',
+  'CF',
+  'HM',
+  'LP',
+  'NLP',
+  'KHT',
+]
+
 const IOP_METHODS = ['NCT', 'Goldmann', 'iCare', 'Schiotz', 'Palpation']
 
-let rxKeySeq = 0
-function nextRxKey(): string {
-  rxKeySeq += 1
-  return `rx-${rxKeySeq}-${Date.now()}`
+function newLineId(): string {
+  return crypto.randomUUID().slice(0, 8)
 }
 
 function emptyFindings(): EyeFindings {
   return {
-    eyelids: '',
+    eyelidLacrimal: '',
     conjunctiva: '',
     cornea: '',
     anteriorChamber: '',
-    iris: '',
-    pupil: '',
+    irisPupil: '',
     lens: '',
     vitreous: '',
     fundus: '',
+    motilityOrbit: '',
   }
 }
 
 function emptyVa(): VisualAcuity {
-  return { ucOd: '', ucOs: '', ccOd: '', ccOs: '', phOd: '', phOs: '' }
+  return {
+    ucOd: '',
+    ucOs: '',
+    ccOd: '',
+    ccOs: '',
+    phOd: '',
+    phOs: '',
+    bcOd: '',
+    bcOs: '',
+    bcVaSource: { od: 'finalRx', os: 'finalRx' },
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -469,17 +507,22 @@ interface NewPatientForm {
   dob: string
   gender: Gender | ''
   phone: string
+  address: string
   guardianName: string
   guardianRelation: string
   guardianPhone: string
+  guardianNationalId: string
 }
 
 function buildGuardian(form: NewPatientForm): Guardian | null {
   const name = form.guardianName.trim()
   const relation = form.guardianRelation.trim()
   const phone = normalizePhone(form.guardianPhone)
-  if (name === '' && relation === '' && phone === '') return null
-  return { name, relation, phone }
+  const nationalId = form.guardianNationalId.trim()
+  if (name === '' && relation === '' && phone === '' && nationalId === '') {
+    return null
+  }
+  return { name, relation, phone, nationalId: nationalId || null }
 }
 
 interface ReceptionProps {
@@ -502,18 +545,38 @@ function ReceptionView({
   const [createError, setCreateError] = useState<string | null>(null)
   const [fieldErrors, setFieldErrors] = useState<PatientDraftErrors>({})
   const [showNew, setShowNew] = useState(initialPhone === '' && initialName === '')
+  const [online, setOnline] = useState(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine,
+  )
   const [form, setForm] = useState<NewPatientForm>({
     fullName: initialName,
     dob: '',
     gender: '',
     phone: initialPhone,
+    address: '',
     guardianName: '',
     guardianRelation: '',
     guardianPhone: '',
+    guardianNationalId: '',
   })
 
   const guardianRequired =
     form.dob.trim() !== '' && isGuardianRequired(form.dob)
+
+  useEffect(() => {
+    function goOnline() {
+      setOnline(true)
+    }
+    function goOffline() {
+      setOnline(false)
+    }
+    window.addEventListener('online', goOnline)
+    window.addEventListener('offline', goOffline)
+    return () => {
+      window.removeEventListener('online', goOnline)
+      window.removeEventListener('offline', goOffline)
+    }
+  }, [])
 
   function updateForm<K extends keyof NewPatientForm>(
     key: K,
@@ -581,6 +644,7 @@ function ReceptionView({
         ...draft,
         gender: draft.gender as Gender,
         guardian,
+        address: form.address.trim() || null,
       })
       await startEncounter(patient)
     } catch (error) {
@@ -605,7 +669,7 @@ function ReceptionView({
           </h1>
           <p className="mt-1 text-sm text-slate-500">
             Tìm theo SĐT để chọn đúng thành viên trong gia đình, hoặc tạo hồ sơ
-            mới. Walk-in lưu được cả khi offline.
+            mới. Cần kết nối mạng để tiếp nhận và lưu hồ sơ.
           </p>
         </div>
         <Link
@@ -615,6 +679,16 @@ function ReceptionView({
           ← Hàng đợi
         </Link>
       </div>
+
+      {!online && (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+        >
+          Mất kết nối mạng — hệ thống tạm dừng, vui lòng kết nối lại. Nút tiếp
+          nhận đang bị khóa.
+        </div>
+      )}
 
       {appointmentId && (
         <div className="rounded-xl border border-teal-200 bg-teal-50 px-4 py-3 text-sm text-teal-900">
@@ -700,7 +774,7 @@ function ReceptionView({
                 </div>
                 <button
                   type="button"
-                  disabled={creating}
+                  disabled={creating || !online}
                   onClick={() => void startEncounter(patient)}
                   className="rounded-lg bg-teal-700 px-3 py-1.5 text-sm font-semibold text-white transition hover:bg-teal-800 disabled:bg-slate-300"
                 >
@@ -766,6 +840,22 @@ function ReceptionView({
               )}
             </div>
 
+            <div className="sm:col-span-2">
+              <label
+                htmlFor="new-address"
+                className="text-sm font-medium text-slate-700"
+              >
+                Địa chỉ
+              </label>
+              <input
+                id="new-address"
+                value={form.address}
+                maxLength={200}
+                onChange={(event) => updateForm('address', event.target.value)}
+                className={FIELD_CLASS}
+              />
+            </div>
+
             <div>
               <label
                 htmlFor="new-dob"
@@ -829,7 +919,7 @@ function ReceptionView({
                 </span>
               )}
             </div>
-            <div className="mt-2 grid gap-3 sm:grid-cols-3">
+            <div className="mt-2 grid gap-3 sm:grid-cols-4">
               <input
                 aria-label="Tên người giám hộ"
                 placeholder="Tên người giám hộ"
@@ -862,6 +952,17 @@ function ReceptionView({
                 }
                 className={FIELD_CLASS}
               />
+              <input
+                aria-label="CCCD người giám hộ"
+                inputMode="numeric"
+                placeholder="CCCD (tùy chọn)"
+                value={form.guardianNationalId}
+                maxLength={12}
+                onChange={(event) =>
+                  updateForm('guardianNationalId', event.target.value)
+                }
+                className={FIELD_CLASS}
+              />
             </div>
             {fieldErrors.guardian && (
               <p className="mt-1 text-xs text-red-600">
@@ -881,7 +982,7 @@ function ReceptionView({
 
           <button
             type="submit"
-            disabled={creating}
+            disabled={creating || !online}
             className="mt-4 rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
           >
             {creating ? 'Đang tiếp nhận…' : 'Tạo hồ sơ & tiếp nhận'}
@@ -906,15 +1007,18 @@ interface ExamForm {
   iopMethod: string
   exam: EncounterExam
   diagnoses: Diagnosis[]
-  doctorNote: string
+  treatmentPlan: string
+  internalDoctorNote: string
+  weightKg: string
   followUpDate: string
 }
 
 interface RxRow {
-  key: string
+  lineId: string
+  medicineId: string | null
   name: string
   activeIngredient: string
-  eye: Eye
+  eye: PrescriptionRoute
   dosage: string
   frequency: string
   durationDays: string
@@ -941,18 +1045,25 @@ function formFromEncounter(encounter: EncounterWithId): ExamForm {
     exam: {
       od: { ...emptyFindings(), ...(encounter.exam?.od ?? {}) },
       os: { ...emptyFindings(), ...(encounter.exam?.os ?? {}) },
+      otherFindings: encounter.exam?.otherFindings ?? '',
     },
     diagnoses: Array.isArray(encounter.diagnoses)
       ? encounter.diagnoses.map((item) => ({ ...item }))
       : [],
-    doctorNote: encounter.doctorNote ?? '',
+    treatmentPlan: encounter.treatmentPlan ?? '',
+    internalDoctorNote: encounter.internalDoctorNote ?? '',
+    weightKg:
+      encounter.weightKg === null || encounter.weightKg === undefined
+        ? ''
+        : String(encounter.weightKg),
     followUpDate: encounter.followUpDate ?? '',
   }
 }
 
 function rxRowFromItem(item: PrescriptionItem): RxRow {
   return {
-    key: nextRxKey(),
+    lineId: item.lineId || newLineId(),
+    medicineId: item.medicineId ?? null,
     name: item.name,
     activeIngredient: item.activeIngredient,
     eye: item.eye,
@@ -967,7 +1078,8 @@ function rxRowFromItem(item: PrescriptionItem): RxRow {
 
 function newRxRow(): RxRow {
   return {
-    key: nextRxKey(),
+    lineId: newLineId(),
+    medicineId: null,
     name: '',
     activeIngredient: '',
     eye: 'OU',
@@ -996,6 +1108,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   const [saveError, setSaveError] = useState<string | null>(null)
   const [savedAt, setSavedAt] = useState<string | null>(null)
   const [conflict, setConflict] = useState(false)
+  const [examUndo, setExamUndo] = useState<EncounterExam | null>(null)
 
   const [medicines, setMedicines] = useState<MedicineWithId[]>([])
   const [medicinesError, setMedicinesError] = useState<string | null>(null)
@@ -1124,9 +1237,18 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   }
 
   function updateVa(key: keyof VisualAcuity, value: string) {
-    setForm((current) =>
-      current ? { ...current, va: { ...current.va, [key]: value } } : current,
-    )
+    setForm((current) => {
+      if (!current) return current
+      const va: VisualAcuity = { ...current.va, [key]: value }
+      if (key === 'bcOd' || key === 'bcOs') {
+        const side = key === 'bcOd' ? 'od' : 'os'
+        va.bcVaSource = {
+          ...va.bcVaSource,
+          [side]: value.trim() === '' ? 'finalRx' : 'manual',
+        }
+      }
+      return { ...current, va }
+    })
   }
 
   function updateExam(
@@ -1145,6 +1267,64 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
           }
         : current,
     )
+  }
+
+  function updateOtherFindings(value: string) {
+    setForm((current) =>
+      current
+        ? { ...current, exam: { ...current.exam, otherFindings: value } }
+        : current,
+    )
+  }
+
+  function applyExamCopy(nextExam: EncounterExam) {
+    if (!form) return
+    setExamUndo(form.exam)
+    setForm((current) => (current ? { ...current, exam: nextExam } : current))
+  }
+
+  function copyAllOdToOs() {
+    if (!form) return
+    const { od, os } = form.exam
+    const osHasDifferent = EXAM_FIELDS.some(
+      (field) => os[field.key].trim() !== '' && os[field.key] !== od[field.key],
+    )
+    if (
+      osHasDifferent &&
+      typeof window !== 'undefined' &&
+      !window.confirm(
+        'Mắt trái (OS) đã có dữ liệu khác. Ghi đè toàn bộ OS bằng OD?',
+      )
+    ) {
+      return
+    }
+    applyExamCopy({ ...form.exam, os: { ...od } })
+  }
+
+  function copyExamField(field: keyof EyeFindings) {
+    if (!form) return
+    const { od, os } = form.exam
+    if (
+      os[field].trim() !== '' &&
+      os[field] !== od[field] &&
+      typeof window !== 'undefined' &&
+      !window.confirm('Ô OS đã có dữ liệu khác. Ghi đè bằng OD?')
+    ) {
+      return
+    }
+    applyExamCopy({
+      ...form.exam,
+      os: { ...os, [field]: od[field] },
+    })
+  }
+
+  function undoExamCopy() {
+    if (examUndo) {
+      setForm((current) =>
+        current ? { ...current, exam: examUndo } : current,
+      )
+      setExamUndo(null)
+    }
   }
 
   function updateDiagnosis(index: number, patch: Partial<Diagnosis>) {
@@ -1187,32 +1367,40 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     )
   }
 
-  function updateRxRow(key: string, patch: Partial<RxRow>) {
+  function updateRxRow(lineId: string, patch: Partial<RxRow>) {
     setRxRows((current) =>
-      current.map((row) => (row.key === key ? { ...row, ...patch } : row)),
+      current.map((row) => (row.lineId === lineId ? { ...row, ...patch } : row)),
     )
   }
 
-  function handleRxNameChange(key: string, value: string) {
+  function handleRxNameChange(lineId: string, value: string) {
     const normalized = normalizeSearchName(value)
     const medicine = medicines.find(
       (item) => normalizeSearchName(item.name) === normalized,
     )
     setRxRows((current) =>
       current.map((row) => {
-        if (row.key !== key) return row
+        if (row.lineId !== lineId) return row
+        if (!medicine) {
+          return { ...row, name: value, medicineId: null }
+        }
         return {
           ...row,
           name: value,
-          activeIngredient: medicine
-            ? medicine.activeIngredient
-            : row.activeIngredient,
-          unit: row.unit || medicine?.unit || '',
-          dosage: row.dosage || medicine?.defaultDosage || '',
-          instruction: row.instruction || medicine?.defaultInstruction || '',
+          medicineId: medicine.id,
+          activeIngredient: medicine.activeIngredient,
+          unit: medicine.unit,
+          dosage: row.dosage || medicine.defaultDosage,
+          frequency: row.frequency || medicine.defaultFrequency,
+          instruction: row.instruction || medicine.defaultInstruction,
+          eye: medicine.defaultEye ?? row.eye,
         }
       }),
     )
+  }
+
+  function removeRxRow(lineId: string) {
+    setRxRows((current) => removePrescriptionLine(current, lineId))
   }
 
   function buildPatch(current: ExamForm): EncounterPatch {
@@ -1240,14 +1428,16 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
           name: item.name.trim(),
           eye: item.eye,
         })),
-      doctorNote: current.doctorNote.trim(),
+      treatmentPlan: current.treatmentPlan.trim(),
+      internalDoctorNote: current.internalDoctorNote.trim(),
+      weightKg:
+        current.weightKg.trim() === '' ? null : Number(current.weightKg),
       followUpDate:
         current.followUpDate.trim() === '' ? null : current.followUpDate,
     }
   }
 
   function savedLabel(): string {
-    if (!online) return 'Đang offline — chờ đồng bộ'
     return `Đã lưu lúc ${formatClockTime(new Date())}`
   }
 
@@ -1256,6 +1446,12 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     nextStatus?: EncounterStatus,
   ): Promise<boolean> {
     if (!encounter) return false
+    if (!online) {
+      setSaveError(
+        'Mất kết nối mạng — hệ thống tạm dừng, vui lòng kết nối lại.',
+      )
+      return false
+    }
     setSaving(true)
     setSaveError(null)
     setConflict(false)
@@ -1289,6 +1485,10 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       setSaveError(vitalsErrors.va ?? vitalsErrors.iop ?? 'Dữ liệu chưa hợp lệ.')
       return
     }
+    if (form.weightKg.trim() !== '' && !isValidWeightKg(Number(form.weightKg))) {
+      setSaveError('Cân nặng phải > 0 và ≤ 250 kg (tối đa 1 chữ số thập phân).')
+      return
+    }
     await persist(buildPatch(form))
   }
 
@@ -1314,6 +1514,10 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     })
     if (Object.keys(vitalsErrors).length > 0) {
       setSaveError(vitalsErrors.va ?? vitalsErrors.iop ?? 'Dữ liệu chưa hợp lệ.')
+      return
+    }
+    if (form.weightKg.trim() !== '' && !isValidWeightKg(Number(form.weightKg))) {
+      setSaveError('Cân nặng phải > 0 và ≤ 250 kg (tối đa 1 chữ số thập phân).')
       return
     }
 
@@ -1404,6 +1608,12 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
 
   async function persistRefraction(): Promise<RefractionSaveInput | null> {
     if (!encounter) return null
+    if (!online) {
+      setRefractionError(
+        'Mất kết nối mạng — hệ thống tạm dừng, vui lòng kết nối lại.',
+      )
+      return null
+    }
     const input = validateAndBuildRx()
     if (!input) return null
     setRefractionSaving(true)
@@ -1417,9 +1627,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       )
       setRefractionVersion(saved.version)
       setRefractionSavedAt(
-        online
-          ? `Đã lưu khúc xạ lúc ${formatClockTime(new Date())}`
-          : 'Đang offline — chờ đồng bộ',
+        `Đã lưu khúc xạ lúc ${formatClockTime(new Date())}`,
       )
       return input
     } catch (error) {
@@ -1460,7 +1668,8 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     const prescriptionItems: PrescriptionItem[] = rxRows
       .filter((row) => row.name.trim() !== '')
       .map((row) => ({
-        medicineId: '',
+        lineId: row.lineId,
+        medicineId: row.medicineId,
         name: row.name.trim(),
         activeIngredient: row.activeIngredient.trim(),
         eye: row.eye,
@@ -1487,7 +1696,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         ),
         finalRx: input.finalRx,
         prescriptionItems,
-        doctorNote: form?.doctorNote ?? encounter.doctorNote,
+        treatmentPlan: form?.treatmentPlan ?? encounter.treatmentPlan,
       },
       history: [],
     }
@@ -1519,30 +1728,24 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     try {
       let tokenId: string | null = null
       let expiresAt: Date | null = null
-      if (online) {
-        const payload = buildSharePayload(input)
-        if (!payload) return
-        const history = await listRxHistory(
-          encounter.patientId,
-          encounter.visitDate,
-          20,
-        ).catch(() => [])
-        const token = await createShareToken(
-          encounter.id,
-          encounter.patientId,
-          { ...payload, history },
-          days,
-        )
-        tokenId = token.tokenId
-        expiresAt = token.expiresAt.toDate()
-        setRefractionMessage(
-          `Đã tạo mã QR hiệu lực đến ${expiresAt.toLocaleDateString('vi-VN')}.`,
-        )
-      } else {
-        setRefractionMessage(
-          'Chưa có mạng để kích hoạt QR — vẫn in đơn giấy bình thường.',
-        )
-      }
+      const payload = buildSharePayload(input)
+      if (!payload) return
+      const history = await listRxHistory(
+        encounter.patientId,
+        encounter.visitDate,
+        20,
+      ).catch(() => [])
+      const token = await createShareToken(
+        encounter.id,
+        encounter.patientId,
+        { ...payload, history },
+        days,
+      )
+      tokenId = token.tokenId
+      expiresAt = token.expiresAt.toDate()
+      setRefractionMessage(
+        `Đã tạo mã QR hiệu lực đến ${expiresAt.toLocaleDateString('vi-VN')}.`,
+      )
 
       const clinicInfo = await getClinicInfo().catch(() => null)
       const snapshot = encounter.patientSnapshot
@@ -1558,7 +1761,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         instructions: input.instructions,
         tokenId,
         expiresAt,
-        offline: !online,
+        offline: false,
       })
       if (!opened) {
         setRefractionError(
@@ -1574,6 +1777,27 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
 
   async function handleSavePrescription() {
     setRxError(null)
+    if (!online) {
+      setRxError(
+        'Mất kết nối mạng — hệ thống tạm dừng, vui lòng kết nối lại.',
+      )
+      return
+    }
+    const parsedWeight =
+      form && form.weightKg.trim() !== '' ? Number(form.weightKg) : null
+    if (parsedWeight !== null && !isValidWeightKg(parsedWeight)) {
+      setRxError('Cân nặng phải > 0 và ≤ 250 kg (tối đa 1 chữ số thập phân).')
+      return
+    }
+    const weightError = validatePrescriptionWeight(
+      snapshot.dob,
+      parsedWeight,
+    )
+    if (weightError) {
+      setRxError(weightError)
+      return
+    }
+
     const items: PrescriptionItem[] = []
     for (const row of rxRows) {
       const name = row.name.trim()
@@ -1612,11 +1836,9 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         }
       }
 
-      const medicine = medicines.find(
-        (item) => normalizeSearchName(item.name) === normalizeSearchName(name),
-      )
       items.push({
-        medicineId: medicine?.id ?? '',
+        lineId: row.lineId,
+        medicineId: row.medicineId,
         name,
         activeIngredient: row.activeIngredient.trim(),
         eye: row.eye,
@@ -1631,12 +1853,16 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
 
     setRxSaving(true)
     try {
+      // Lưu cân nặng lên encounter trước để Rules kiểm tra khi ghi đơn.
+      if (form && parsedWeight !== encounter?.weightKg) {
+        const saved = await persist({ weightKg: parsedWeight })
+        if (!saved) {
+          setRxError('Không lưu được cân nặng trước khi kê đơn.')
+          return
+        }
+      }
       await savePrescription(encounterId, items)
-      setRxSavedAt(
-        online
-          ? `Đã lưu đơn lúc ${formatClockTime(new Date())}`
-          : 'Đang offline — chờ đồng bộ',
-      )
+      setRxSavedAt(`Đã lưu đơn lúc ${formatClockTime(new Date())}`)
     } catch (error) {
       setRxError(errorMessage(error, 'Không lưu được đơn thuốc.'))
     } finally {
@@ -1744,6 +1970,18 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         </div>
       )}
 
+      {!online && (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+        >
+          <p className="font-semibold">Mất kết nối mạng</p>
+          <p className="mt-1">
+            Hệ thống tạm dừng, vui lòng kết nối lại. Mọi nút lưu/in đang bị khóa.
+          </p>
+        </div>
+      )}
+
       <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <h2 className="text-base font-semibold text-slate-900">
           Khám lâm sàng
@@ -1808,9 +2046,14 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
           <div>
             <p className="text-sm font-semibold text-slate-800">Thị lực (VA)</p>
             <p className="text-xs text-slate-500">
-              Lưu dạng chuỗi: 10/10, 5/10, 20/20, ĐNT 2m, BBT, ST(+), ST(-),
-              Không hợp tác…
+              Lưu dạng chuỗi tự do ≤ 30 ký tự: 10/10, 12/10, LogMAR 0.1,
+              ĐNT 0,5m, AS (+), CF 1m, HM, LP, NLP… Không nhập ngày.
             </p>
+            <datalist id="va-suggestions">
+              {VA_SUGGESTIONS.map((value) => (
+                <option key={value} value={value} />
+              ))}
+            </datalist>
             <div className="mt-2 overflow-x-auto">
               <table className="w-full min-w-[28rem] text-sm">
                 <thead>
@@ -1821,23 +2064,22 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {[
+                  {([
                     { label: 'Không kính (UC)', od: 'ucOd', os: 'ucOs' },
                     { label: 'Có kính cũ (CC)', od: 'ccOd', os: 'ccOs' },
                     { label: 'Kính lỗ (PH)', od: 'phOd', os: 'phOs' },
-                  ].map((row) => (
+                    { label: 'BCVA (tốt nhất)', od: 'bcOd', os: 'bcOs' },
+                  ] as const).map((row) => (
                     <tr key={row.label}>
                       <td className="py-1 pr-2 text-slate-700">{row.label}</td>
                       <td className="py-1 pr-2">
                         <input
                           aria-label={`${row.label} OD`}
-                          value={form.va[row.od as keyof VisualAcuity]}
-                          maxLength={20}
+                          list="va-suggestions"
+                          value={form.va[row.od]}
+                          maxLength={30}
                           onChange={(event) =>
-                            updateVa(
-                              row.od as keyof VisualAcuity,
-                              event.target.value,
-                            )
+                            updateVa(row.od, event.target.value)
                           }
                           className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
                         />
@@ -1845,13 +2087,11 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                       <td className="py-1">
                         <input
                           aria-label={`${row.label} OS`}
-                          value={form.va[row.os as keyof VisualAcuity]}
-                          maxLength={20}
+                          list="va-suggestions"
+                          value={form.va[row.os]}
+                          maxLength={30}
                           onChange={(event) =>
-                            updateVa(
-                              row.os as keyof VisualAcuity,
-                              event.target.value,
-                            )
+                            updateVa(row.os, event.target.value)
                           }
                           className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
                         />
@@ -1861,6 +2101,10 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                 </tbody>
               </table>
             </div>
+            <p className="mt-1 text-xs text-slate-500">
+              BCVA: nhập tay sẽ đánh dấu nguồn “manual”; xóa trống trả về
+              “finalRx” (đồng bộ từ đơn kính làm ở task khúc xạ sau).
+            </p>
           </div>
 
           <div>
@@ -1930,16 +2174,37 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
           </div>
 
           <div>
-            <p className="text-sm font-semibold text-slate-800">
-              Khám thực thể
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm font-semibold text-slate-800">
+                Khám thực thể
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {examUndo && (
+                  <button
+                    type="button"
+                    onClick={undoExamCopy}
+                    className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-xs font-medium text-amber-800 transition hover:bg-amber-50"
+                  >
+                    Hoàn tác
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={copyAllOdToOs}
+                  className="rounded-lg border border-teal-300 bg-white px-2.5 py-1 text-xs font-medium text-teal-800 transition hover:bg-teal-50"
+                >
+                  Chép OD → OS
+                </button>
+              </div>
+            </div>
             <div className="mt-2 overflow-x-auto">
-              <table className="w-full min-w-[34rem] text-sm">
+              <table className="w-full min-w-[36rem] text-sm">
                 <thead>
                   <tr className="text-left text-xs text-slate-500">
                     <th className="py-1 pr-2 font-medium">Bộ phận</th>
                     <th className="py-1 pr-2 font-medium">OD</th>
                     <th className="py-1 font-medium">OS</th>
+                    <th className="py-1 pl-2 font-medium"> </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1970,11 +2235,31 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                           className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
                         />
                       </td>
+                      <td className="py-1 pl-2">
+                        <button
+                          type="button"
+                          aria-label={`Chép ${field.label} OD sang OS`}
+                          onClick={() => copyExamField(field.key)}
+                          className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+                        >
+                          →
+                        </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
+            <label className="mt-2 block text-xs text-slate-600">
+              Phát hiện khác
+              <textarea
+                value={form.exam.otherFindings}
+                rows={2}
+                maxLength={2000}
+                onChange={(event) => updateOtherFindings(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+              />
+            </label>
           </div>
 
           <div>
@@ -2048,18 +2333,18 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
               <label
-                htmlFor="doctor-note"
+                htmlFor="treatment-plan"
                 className="text-sm font-medium text-slate-700"
               >
-                Ghi chú bác sĩ
+                Kế hoạch điều trị
               </label>
               <textarea
-                id="doctor-note"
-                value={form.doctorNote}
+                id="treatment-plan"
+                value={form.treatmentPlan}
                 rows={3}
                 maxLength={2000}
                 onChange={(event) =>
-                  updateForm('doctorNote', event.target.value)
+                  updateForm('treatmentPlan', event.target.value)
                 }
                 className={FIELD_CLASS}
               />
@@ -2080,7 +2365,48 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                 }
                 className={FIELD_CLASS}
               />
+              <label
+                htmlFor="weight-kg"
+                className="mt-3 block text-sm font-medium text-slate-700"
+              >
+                Cân nặng (kg)
+                {isGuardianRequired(snapshot.dob) && (
+                  <span className="text-red-600">
+                    {' '}
+                    * bắt buộc khi kê đơn cho trẻ &lt; 72 tháng
+                  </span>
+                )}
+              </label>
+              <input
+                id="weight-kg"
+                type="number"
+                min={0.1}
+                max={250}
+                step="0.1"
+                value={form.weightKg}
+                onChange={(event) => updateForm('weightKg', event.target.value)}
+                className={FIELD_CLASS}
+              />
             </div>
+          </div>
+
+          <div className="rounded-xl border-2 border-dashed border-amber-400 bg-amber-50/60 p-3">
+            <label
+              htmlFor="internal-doctor-note"
+              className="text-sm font-semibold text-amber-900"
+            >
+              Ghi chú nội bộ — không in, không hiện trên Cổng tra cứu
+            </label>
+            <textarea
+              id="internal-doctor-note"
+              value={form.internalDoctorNote}
+              rows={3}
+              maxLength={2000}
+              onChange={(event) =>
+                updateForm('internalDoctorNote', event.target.value)
+              }
+              className="mt-1 w-full rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm outline-none transition focus:border-amber-500 focus:ring-2 focus:ring-amber-100"
+            />
           </div>
         </div>
 
@@ -2094,18 +2420,13 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         )}
 
         <div className="mt-4 flex flex-wrap items-center gap-2">
-          {!online && (
-            <span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800">
-              Đang offline — chờ đồng bộ
-            </span>
-          )}
           {savedAt && (
             <span className="text-xs text-slate-500">{savedAt}</span>
           )}
           <button
             type="button"
             onClick={() => void handleSave()}
-            disabled={saving}
+            disabled={saving || !online}
             className="rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:bg-slate-300"
           >
             {saving ? 'Đang lưu…' : 'Lưu'}
@@ -2113,7 +2434,9 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
           <button
             type="button"
             onClick={() => void handleComplete()}
-            disabled={saving || status === 'completed' || status === 'cancelled'}
+            disabled={
+              saving || !online || status === 'completed' || status === 'cancelled'
+            }
             className="rounded-xl border border-emerald-300 bg-white px-4 py-2 text-sm font-semibold text-emerald-800 transition hover:bg-emerald-50 disabled:opacity-50"
           >
             Hoàn tất khám
@@ -2121,7 +2444,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
           <button
             type="button"
             onClick={() => void handleCancel()}
-            disabled={saving || status === 'cancelled'}
+            disabled={saving || !online || status === 'cancelled'}
             className="rounded-xl border border-red-200 bg-white px-4 py-2 text-sm font-medium text-red-700 transition hover:bg-red-50 disabled:opacity-50"
           >
             Hủy lượt khám
@@ -2137,7 +2460,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
             </h2>
             <p className="mt-1 text-xs text-slate-500">
               Old Rx → Objective → Final Rx. Lưu vào document riêng nên KTV
-              khúc xạ và bác sĩ không đè nhau. Offline vẫn lưu được, chờ đồng bộ.
+              khúc xạ và bác sĩ không đè nhau.
             </p>
           </div>
           <button
@@ -2390,7 +2713,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                 VA sau kính OD
                 <input
                   value={refraction.finalVaOd}
-                  maxLength={20}
+                  maxLength={30}
                   onChange={(event) =>
                     updateRefraction('finalVaOd', event.target.value)
                   }
@@ -2401,7 +2724,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                 VA sau kính OS
                 <input
                   value={refraction.finalVaOs}
-                  maxLength={20}
+                  maxLength={30}
                   onChange={(event) =>
                     updateRefraction('finalVaOs', event.target.value)
                   }
@@ -2515,18 +2838,13 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         )}
 
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          {!online && (
-            <span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800">
-              Đang offline — chờ đồng bộ
-            </span>
-          )}
           {refractionSavedAt && (
             <span className="text-xs text-slate-500">{refractionSavedAt}</span>
           )}
           <button
             type="button"
             onClick={() => void handleSaveRefraction()}
-            disabled={refractionSaving || printingRx}
+            disabled={refractionSaving || printingRx || !online}
             className="rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:bg-slate-300"
           >
             {refractionSaving ? 'Đang lưu…' : 'Lưu khúc xạ'}
@@ -2534,7 +2852,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
           <button
             type="button"
             onClick={() => void handlePrintRx()}
-            disabled={refractionSaving || printingRx}
+            disabled={refractionSaving || printingRx || !online}
             className="rounded-xl border border-teal-300 bg-white px-4 py-2 text-sm font-semibold text-teal-800 transition hover:bg-teal-50 disabled:opacity-50"
           >
             {printingRx ? 'Đang in…' : 'In đơn kính (A4)'}
@@ -2557,7 +2875,8 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         </div>
         <p className="mt-1 text-xs text-slate-500">
           Chọn từ danh mục hoặc gõ tên thuốc ngoài danh mục. Đơn lưu atomic vào
-          1 document; chỉ bác sĩ có quyền ghi.
+          1 document; chỉ bác sĩ có quyền ghi. Bệnh nhi &lt; 72 tháng bắt buộc
+          nhập cân nặng ở khối Khám lâm sàng trước khi lưu đơn.
         </p>
 
         {medicinesError && (
@@ -2581,7 +2900,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         <ul className="mt-3 space-y-3">
           {rxRows.map((row, index) => (
             <li
-              key={row.key}
+              key={row.lineId}
               className="rounded-xl border border-slate-200 p-3"
             >
               <div className="flex items-center justify-between gap-2">
@@ -2590,11 +2909,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                 </p>
                 <button
                   type="button"
-                  onClick={() =>
-                    setRxRows((current) =>
-                      current.filter((item) => item.key !== row.key),
-                    )
-                  }
+                  onClick={() => removeRxRow(row.lineId)}
                   className="rounded-lg border border-red-200 bg-white px-2 py-0.5 text-xs font-medium text-red-700 transition hover:bg-red-50"
                 >
                   Xóa dòng
@@ -2608,7 +2923,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                   value={row.name}
                   maxLength={150}
                   onChange={(event) =>
-                    handleRxNameChange(row.key, event.target.value)
+                    handleRxNameChange(row.lineId, event.target.value)
                   }
                   className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
                 />
@@ -2618,7 +2933,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                   value={row.activeIngredient}
                   maxLength={150}
                   onChange={(event) =>
-                    updateRxRow(row.key, {
+                    updateRxRow(row.lineId, {
                       activeIngredient: event.target.value,
                     })
                   }
@@ -2628,11 +2943,13 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                   aria-label={`Đường dùng ${index + 1}`}
                   value={row.eye}
                   onChange={(event) =>
-                    updateRxRow(row.key, { eye: event.target.value as Eye })
+                    updateRxRow(row.lineId, {
+                      eye: event.target.value as PrescriptionRoute,
+                    })
                   }
                   className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
                 >
-                  {EYE_OPTIONS.map((option) => (
+                  {RX_ROUTE_OPTIONS.map((option) => (
                     <option key={option.value} value={option.value}>
                       {option.label}
                     </option>
@@ -2644,7 +2961,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                   value={row.dosage}
                   maxLength={50}
                   onChange={(event) =>
-                    updateRxRow(row.key, { dosage: event.target.value })
+                    updateRxRow(row.lineId, { dosage: event.target.value })
                   }
                   className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
                 />
@@ -2654,7 +2971,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                   value={row.frequency}
                   maxLength={80}
                   onChange={(event) =>
-                    updateRxRow(row.key, { frequency: event.target.value })
+                    updateRxRow(row.lineId, { frequency: event.target.value })
                   }
                   className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
                 />
@@ -2667,7 +2984,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                     placeholder="Số ngày"
                     value={row.durationDays}
                     onChange={(event) =>
-                      updateRxRow(row.key, {
+                      updateRxRow(row.lineId, {
                         durationDays: event.target.value,
                       })
                     }
@@ -2682,7 +2999,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                     placeholder="SL"
                     value={row.quantity}
                     onChange={(event) =>
-                      updateRxRow(row.key, { quantity: event.target.value })
+                      updateRxRow(row.lineId, { quantity: event.target.value })
                     }
                     className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
                   />
@@ -2692,7 +3009,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                     value={row.unit}
                     maxLength={30}
                     onChange={(event) =>
-                      updateRxRow(row.key, { unit: event.target.value })
+                      updateRxRow(row.lineId, { unit: event.target.value })
                     }
                     className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
                   />
@@ -2703,7 +3020,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                   value={row.instruction}
                   maxLength={200}
                   onChange={(event) =>
-                    updateRxRow(row.key, { instruction: event.target.value })
+                    updateRxRow(row.lineId, { instruction: event.target.value })
                   }
                   className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm sm:col-span-2"
                 />
@@ -2722,18 +3039,13 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         )}
 
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          {!online && (
-            <span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800">
-              Đang offline — chờ đồng bộ
-            </span>
-          )}
           {rxSavedAt && (
             <span className="text-xs text-slate-500">{rxSavedAt}</span>
           )}
           <button
             type="button"
             onClick={() => void handleSavePrescription()}
-            disabled={rxSaving}
+            disabled={rxSaving || !online}
             className="rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:bg-slate-300"
           >
             {rxSaving ? 'Đang lưu đơn…' : 'Lưu đơn thuốc'}

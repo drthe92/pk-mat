@@ -270,7 +270,9 @@ export function BookPage() {
       return
     }
     if (!online) {
-      setSubmitError('Đặt lịch cần kết nối mạng')
+      setSubmitError(
+        'Mất kết nối mạng — hệ thống tạm dừng, vui lòng kết nối lại.',
+      )
       return
     }
 
@@ -324,7 +326,9 @@ export function BookPage() {
 
   async function handleCancel(appointmentId: string) {
     if (!online) {
-      setMineError('Hủy lịch cần kết nối mạng')
+      setMineError(
+        'Mất kết nối mạng — hệ thống tạm dừng, vui lòng kết nối lại.',
+      )
       return
     }
     if (
@@ -376,10 +380,10 @@ export function BookPage() {
           role="alert"
           className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
         >
-          <p className="font-semibold">Đặt lịch cần kết nối mạng</p>
+          <p className="font-semibold">Mất kết nối mạng</p>
           <p className="mt-1">
-            Bạn đang ngoại tuyến nên nút đặt lịch bị khóa. Kết nối mạng lại rồi
-            thử lại.
+            Hệ thống tạm dừng, vui lòng kết nối lại. Nút đặt/hủy lịch đang bị
+            khóa.
           </p>
         </div>
       )}

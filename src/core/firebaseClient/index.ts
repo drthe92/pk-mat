@@ -9,17 +9,18 @@
 
 import { initializeApp, type FirebaseApp } from 'firebase/app'
 import {
+  browserLocalPersistence,
   connectAuthEmulator,
   getAuth,
+  indexedDBLocalPersistence,
+  initializeAuth,
   signInAnonymously,
   type Auth,
   type User,
 } from 'firebase/auth'
 import {
   connectFirestoreEmulator,
-  initializeFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
+  getFirestore,
   type Firestore,
 } from 'firebase/firestore'
 
@@ -83,13 +84,20 @@ export function initFirebaseClient(): FirebaseClient | null {
     appId: env.VITE_FIREBASE_APP_ID || 'demo-app-id',
   })
 
-  const auth = getAuth(app)
-  const db = initializeFirestore(app, {
-    // Offline-tolerant (không local-first): cache bền, nhiều tab dùng chung.
-    localCache: persistentLocalCache({
-      tabManager: persistentMultipleTabManager(),
-    }),
-  })
+  // ONLINE-ONLY (user chốt 6/12/2026): không bật Firestore offline persistence.
+  // Mọi đọc/ghi đi thẳng server; mất mạng là dừng thao tác.
+  const db = getFirestore(app)
+
+  // Phiên staff bền qua reload bằng IndexedDB + localStorage của trình duyệt.
+  // (Không phải cache dữ liệu Firestore; chỉ là nơi lưu token đăng nhập.)
+  let auth: Auth
+  try {
+    auth = initializeAuth(app, {
+      persistence: [indexedDBLocalPersistence, browserLocalPersistence],
+    })
+  } catch {
+    auth = getAuth(app)
+  }
 
   if (env.DEV && useEmulators) {
     const authTarget = connectionTarget(

@@ -49,26 +49,12 @@ function statusClass(status: AppointmentWithId['status']): string {
   }
 }
 
-function ConnectionBadge({
-  online,
-  fromCache,
-}: {
-  online: boolean
-  fromCache: boolean
-}) {
-  let label = 'Online'
-  let classes = 'bg-emerald-50 text-emerald-700'
-  let dot = 'bg-emerald-500'
-
-  if (!online) {
-    label = 'Offline — chờ đồng bộ'
-    classes = 'bg-amber-50 text-amber-800'
-    dot = 'bg-amber-500'
-  } else if (fromCache) {
-    label = 'Reconnecting…'
-    classes = 'bg-sky-50 text-sky-700'
-    dot = 'bg-sky-500'
-  }
+function ConnectionBadge({ online }: { online: boolean }) {
+  const label = online ? 'Online' : 'Mất kết nối'
+  const classes = online
+    ? 'bg-emerald-50 text-emerald-700'
+    : 'bg-red-50 text-red-700'
+  const dot = online ? 'bg-emerald-500' : 'bg-red-500'
 
   return (
     <span
@@ -84,7 +70,6 @@ export function DashboardPage() {
   const [online, setOnline] = useState(() =>
     typeof navigator === 'undefined' ? true : navigator.onLine,
   )
-  const [fromCache, setFromCache] = useState(true)
   const [queue, setQueue] = useState<EncounterWithId[]>([])
   const [queueLoading, setQueueLoading] = useState(true)
   const [queueError, setQueueError] = useState<string | null>(null)
@@ -135,7 +120,6 @@ export function DashboardPage() {
     const unsubscribe = getTodayQueue({
       onData: (snapshot) => {
         setQueue(snapshot.encounters)
-        setFromCache(snapshot.fromCache)
         setQueueLoading(false)
         setQueueError(null)
       },
@@ -192,7 +176,7 @@ export function DashboardPage() {
           </p>
         </div>
         <div className="flex flex-col items-end gap-2">
-          <ConnectionBadge online={online} fromCache={fromCache} />
+          <ConnectionBadge online={online} />
           <Link
             to="/clinic/new"
             className="rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800"
@@ -201,6 +185,19 @@ export function DashboardPage() {
           </Link>
         </div>
       </div>
+
+      {!online && (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+        >
+          <p className="font-semibold">Mất kết nối mạng</p>
+          <p className="mt-1">
+            Hệ thống tạm dừng, vui lòng kết nối lại. Các nút lưu và tiếp nhận
+            đang bị khóa.
+          </p>
+        </div>
+      )}
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         {[
@@ -308,7 +305,7 @@ export function DashboardPage() {
                         <button
                           type="button"
                           onClick={() => void handleNoShow(appointment.id)}
-                          disabled={markingId === appointment.id}
+                          disabled={!online || markingId === appointment.id}
                           className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-xs font-medium text-amber-800 transition hover:bg-amber-50 disabled:opacity-50"
                         >
                           {markingId === appointment.id

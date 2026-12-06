@@ -3,11 +3,11 @@
  * UI không gọi thẳng SDK.
  *
  * Quyết định đã chốt:
- * - Single-operator, Spark thuần, offline-tolerant không local-first.
- * - Tiếp nhận dùng `setDoc` + ID ngẫu nhiên + `queueOrder = Date.now()`,
- *   KHÔNG transaction để vẫn tạo được lượt khám khi offline.
- * - `saveEncounter` kiểm tra `version` mềm (không transaction) để không phá
- *   khả năng lưu offline; lệch version báo "Hồ sơ vừa được sửa, tải bản mới".
+ * - Single-operator, Spark thuần, ONLINE-ONLY (user chốt 6/12/2026).
+ *   Mất mạng là dừng thao tác; không còn cache/ghi offline.
+ * - Tiếp nhận dùng `setDoc` + ID ngẫu nhiên + `queueOrder = Date.now()`.
+ * - `saveEncounter` kiểm tra `version` mềm; lệch version báo
+ *   "Hồ sơ vừa được sửa, tải bản mới".
  * - Đơn thuốc ghi atomic vào 1 doc `prescriptions/{encounterId}`; chỉ tài khoản
  *   có claim `staff:true` + role `owner|doctor` mới được ghi.
  */
@@ -29,8 +29,10 @@ import {
 import { getFirebaseClient } from '../firebaseClient'
 import { clinicDate, normalizePhone } from '../validators/booking'
 import {
+  ageInMonths,
   isGuardianRequired,
   validatePatientDraft,
+  validatePrescriptionWeight,
   type PatientDraft,
   type PatientDraftErrors,
 } from '../validators/clinical'
@@ -127,7 +129,7 @@ function mapFirestoreError(error: unknown): ClinicError {
   if (isOfflineError(error)) {
     return new ClinicError(
       'offline',
-      'Mất kết nối — thay đổi sẽ được đồng bộ khi có mạng lại.',
+      'Mất kết nối mạng — hệ thống tạm dừng, vui lòng kết nối lại.',
     )
   }
   if (isPermissionDenied(error)) {
@@ -178,24 +180,34 @@ function randomSuffix(length: number): string {
 
 function emptyFindings(): EyeFindings {
   return {
-    eyelids: '',
+    eyelidLacrimal: '',
     conjunctiva: '',
     cornea: '',
     anteriorChamber: '',
-    iris: '',
-    pupil: '',
+    irisPupil: '',
     lens: '',
     vitreous: '',
     fundus: '',
+    motilityOrbit: '',
   }
 }
 
 function emptyExam(): EncounterExam {
-  return { od: emptyFindings(), os: emptyFindings() }
+  return { od: emptyFindings(), os: emptyFindings(), otherFindings: '' }
 }
 
 function emptyVa(): VisualAcuity {
-  return { ucOd: '', ucOs: '', ccOd: '', ccOs: '', phOd: '', phOs: '' }
+  return {
+    ucOd: '',
+    ucOs: '',
+    ccOd: '',
+    ccOs: '',
+    phOd: '',
+    phOs: '',
+    bcOd: '',
+    bcOs: '',
+    bcVaSource: { od: 'finalRx', os: 'finalRx' },
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -322,8 +334,8 @@ export interface CreateEncounterInput {
 
 /**
  * Tạo lượt khám `in_progress` ngay khi tiếp nhận. Dùng ID ngẫu nhiên +
- * `queueOrder = Date.now()`; không transaction để chạy được cả khi offline.
- * Nếu có `appointmentId`, cập nhật lịch hẹn sang `checked_in` và gắn chéo ID.
+ * `queueOrder = Date.now()`. Nếu có `appointmentId`, cập nhật lịch hẹn sang
+ * `checked_in` và gắn chéo ID.
  */
 export async function createEncounter(
   input: CreateEncounterInput,
@@ -358,7 +370,10 @@ export async function createEncounter(
     iop: { od: null, os: null, method: 'NCT' } satisfies IntraocularPressure,
     exam: emptyExam(),
     diagnoses: [] as Diagnosis[],
-    doctorNote: '',
+    treatmentPlan: '',
+    internalDoctorNote: '',
+    weightKg: null,
+    patientAgeMonths: ageInMonths(input.patient.dob) ?? 0,
     followUpDate: null,
     hasRefraction: false,
     hasPrescription: false,
@@ -406,8 +421,6 @@ export async function getEncounter(
 
 export interface QueueSnapshot {
   encounters: EncounterWithId[]
-  /** Snapshot đang phục vụ từ cache local (chưa xác nhận server). */
-  fromCache: boolean
 }
 
 export interface QueueSubscriptionOptions {
@@ -440,7 +453,6 @@ export function getTodayQueue(
         encounters: snapshot.docs.map(
           (item) => ({ ...(item.data() as Encounter), id: item.id }),
         ),
-        fromCache: snapshot.metadata.fromCache,
       })
     },
     (error) => {
@@ -461,7 +473,9 @@ export interface EncounterPatch {
   iop?: IntraocularPressure
   exam?: EncounterExam
   diagnoses?: Diagnosis[]
-  doctorNote?: string
+  treatmentPlan?: string
+  internalDoctorNote?: string
+  weightKg?: number | null
   followUpDate?: IsoDate | null
   status?: EncounterStatus
   hasRefraction?: boolean
@@ -470,8 +484,7 @@ export interface EncounterPatch {
 
 /**
  * Cập nhật từng phần encounter. Chỉ ghi khi `version` server == baseVersion;
- * tăng version +1 và ghi updatedBy. Không dùng transaction để lưu offline được
- * (single-operator; xung đột thật hiếm — plan-neon-gap §1.4).
+ * tăng version +1 và ghi updatedBy (single-operator, xung đột thật hiếm).
  */
 export async function saveEncounter(
   encounterId: string,
@@ -543,6 +556,13 @@ export async function savePrescription(
       throw new ClinicError('not_found', 'Không tìm thấy lượt khám để kê đơn.')
     }
     const encounter = encounterSnapshot.data() as Encounter
+    const weightError = validatePrescriptionWeight(
+      encounter.patientSnapshot.dob,
+      encounter.weightKg ?? null,
+    )
+    if (weightError) {
+      throw new ClinicError('invalid_input', weightError)
+    }
     const existing = await getDoc(prescriptionRef)
 
     const payload = {
