@@ -328,4 +328,44 @@ describe('validateRefraction — cả 3 tầng', () => {
     input.instructions = 'a'.repeat(501)
     expect(validateRefraction(input).instructions).toBeTruthy()
   })
+
+  it('VA sau kính (finalRx) nhận chuỗi tự do ≤30 ký tự (A1b)', () => {
+    for (const value of [
+      '12/10',
+      '15/10',
+      'LogMAR 0.1',
+      'ĐNT 0,5m',
+      'AS (+)',
+      'CF 1m',
+      'HM',
+      'NLP',
+    ]) {
+      const input = validInput()
+      input.finalRx.vaOd = value
+      input.finalRx.vaOs = value
+      expect(
+        validateRefraction(input)['finalRx.vaOd'],
+        `VA OD "${value}" phải hợp lệ`,
+      ).toBeUndefined()
+      expect(
+        validateRefraction(input)['finalRx.vaOs'],
+        `VA OS "${value}" phải hợp lệ`,
+      ).toBeUndefined()
+    }
+  })
+
+  it('VA sau kính chặn chuỗi dạng ngày và quá 30 ký tự', () => {
+    for (const value of ['2026-12-06', '06/12/2026', 'Oct 10 2026']) {
+      const input = validInput()
+      input.finalRx.vaOd = value
+      expect(
+        validateRefraction(input)['finalRx.vaOd'],
+        `VA "${value}" phải bị chặn`,
+      ).toBeTruthy()
+    }
+
+    const input = validInput()
+    input.finalRx.vaOs = 'a'.repeat(31)
+    expect(validateRefraction(input)['finalRx.vaOs']).toBeTruthy()
+  })
 })

@@ -649,6 +649,35 @@ export async function listTodayAppointments(): Promise<AppointmentWithId[]> {
   }
 }
 
+/**
+ * Lượt khám đã hoàn tất trong ngày — Dashboard dùng cho nút nhanh copy link QR.
+ * Hai điều kiện equality nên chỉ cần single-field index; sắp xếp tại client.
+ */
+export async function listTodayCompletedEncounters(): Promise<
+  EncounterWithId[]
+> {
+  const { db } = getFirebaseClient()
+  const today = clinicDate()
+  try {
+    const snapshot = await getDocs(
+      query(
+        collection(db, 'encounters'),
+        where('visitDate', '==', today),
+        where('status', '==', 'completed'),
+      ),
+    )
+    return snapshot.docs
+      .map((item) => ({ ...(item.data() as Encounter), id: item.id }))
+      .sort((a, b) => {
+        const aAt = a.completedAt?.toMillis() ?? a.queueOrder
+        const bAt = b.completedAt?.toMillis() ?? b.queueOrder
+        return bAt - aAt
+      })
+  } catch (error) {
+    throw mapFirestoreError(error)
+  }
+}
+
 /** Đánh dấu khách không đến; KHÔNG hoàn lại counter slot đã qua. */
 export async function markAppointmentNoShow(
   appointmentId: string,

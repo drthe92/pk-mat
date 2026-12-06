@@ -30,16 +30,13 @@ export const DEFAULT_PUBLIC_ORIGIN = 'https://pk.matcauvong.com'
 /**
  * URL trong QR chỉ gồm domain + `#/lookup?t=<tokenId>`.
  * Tuyệt đối không chứa Encounter_ID / Patient_ID / SĐT / tên.
+ * Domain cố định theo `VITE_PUBLIC_ORIGIN`; mặc định domain production.
  */
 export function buildLookupUrl(tokenId: string): string {
   const configured = (
     import.meta.env.VITE_PUBLIC_ORIGIN as string | undefined
   )?.trim()
-  const browserOrigin =
-    typeof window !== 'undefined' && window.location.protocol === 'https:'
-      ? window.location.origin
-      : DEFAULT_PUBLIC_ORIGIN
-  const origin = configured || browserOrigin
+  const origin = configured || DEFAULT_PUBLIC_ORIGIN
   return `${origin.replace(/\/+$/g, '')}/#/lookup?t=${encodeURIComponent(tokenId)}`
 }
 

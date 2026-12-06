@@ -58,9 +58,11 @@ npm run preview      # xem bản build
 Chạy riêng test Rules khi emulator đã bật: `npm run test:rules:run`.
 Unit test ở `test/unit/*.test.ts`; Rules test ở `test/rules/*.test.ts` dùng
 `@firebase/rules-unit-testing`.
-Hiện có **55 unit test** (22 book-001 + 15 clinical + 18 refraction) và **48
-Rules test** (39 cũ + 9 refraction-001: token anonymous còn hạn/hết hạn/thu hồi,
-cấm list, staff tạo/thu hồi, lensType ngoài enum, axis 181, cấm xóa refraction).
+Hiện có **78 unit test** (22 book-001 + 19 clinical + 30 refraction + 7 BCVA)
+và **54 Rules test** (39 cũ + 9 refraction-001 + 2 trần 90 ngày 002a và các ca
+VA/share payload/prism/PD gần; xem chi tiết lịch sử 002a/002b trong
+`docs/STATE.md`; gồm token anonymous còn hạn/hết hạn/thu hồi, cấm list, staff
+tạo/thu hồi, lensType ngoài enum, axis 181, cấm xóa refraction).
 CI chạy các bước trên mỗi push `main`: https://github.com/drthe92/pk-mat/actions
 
 ## Module Đặt lịch (`/book`)
@@ -102,7 +104,9 @@ CI chạy các bước trên mỗi push `main`: https://github.com/drthe92/pk-ma
   `encounters` có `visitDate == hôm nay`, `status == in_progress`,
   `orderBy queueOrder`), badge **Online / Mất kết nối** + banner đỏ khi offline,
   danh sách lịch hẹn hôm nay + nút **No-show** cho lịch `booked` quá giờ > 30
-  phút. Nút “Tiếp nhận trực tiếp (Walk-in)” mở `/clinic/new`.
+  phút. Thêm khối **Lượt khám đã hoàn tất hôm nay** với nút nhanh **Copy link
+  QR** (chọn 7/30 ngày; 90 ngày chỉ hiện khi lượt khám có đơn kính), disable khi
+  offline. Nút “Tiếp nhận trực tiếp (Walk-in)” mở `/clinic/new`.
 - **Tiếp nhận theo SĐT:** trả **toàn bộ** hồ sơ dùng chung SĐT (gia đình) để
   chọn đúng người, hoặc tạo hồ sơ mới. Trẻ **< 72 tháng** bắt buộc đủ
   tên/quan hệ/SĐT người giám hộ (validator + Rules).
@@ -216,7 +220,7 @@ migrate giữ cả bản ghi test (không làm trong đợt này).
 
 ## Chưa có (cần làm ở bước sau)
 
-- Module khúc xạ (`refractions`), in A4/QR, tra cứu `share_tokens`, PWA.
+- Cổng tra cứu đọc `share_tokens.payload`, in bệnh án/đơn thuốc A4, PWA.
 - Migration dữ liệu từ Sheets (giữ cả bản ghi test, ca `Examining` →
   `in_progress`).
 - Project Firebase `pk-matcauvong-emr` đã tạo (Spark, chưa có web app /

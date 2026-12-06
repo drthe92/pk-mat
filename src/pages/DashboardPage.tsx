@@ -2,12 +2,17 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router'
 import {
   ClinicError,
+  createShareLinkForEncounter,
   getTodayQueue,
   listTodayAppointments,
+  listTodayCompletedEncounters,
   markAppointmentNoShow,
   type AppointmentWithId,
   type EncounterWithId,
+  type TokenTtlDays,
 } from '../core/repositories'
+import { buildLookupUrl } from '../core/printEngine'
+import { currentUserIsStaff } from '../core/auth/staffClaim'
 
 const THIRTY_MINUTES_MS = 30 * 60 * 1000
 
@@ -66,6 +71,89 @@ function ConnectionBadge({ online }: { online: boolean }) {
   )
 }
 
+/** Nút nhanh trên dòng lượt khám đã hoàn tất — tạo/gia hạn link QR. */
+function QuickShareButton({
+  encounter,
+  online,
+}: {
+  encounter: EncounterWithId
+  online: boolean
+}) {
+  const [days, setDays] = useState<TokenTtlDays>(30)
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  async function handleCopy() {
+    setError(null)
+    setMessage(null)
+    if (!online) {
+      setError('Cần kết nối mạng để tạo/gia hạn link QR.')
+      return
+    }
+    setBusy(true)
+    try {
+      const token = await createShareLinkForEncounter(encounter, days)
+      const url = buildLookupUrl(token.tokenId)
+      let copied = false
+      try {
+        await navigator.clipboard.writeText(url)
+        copied = true
+      } catch {
+        copied = false
+      }
+      setMessage(
+        copied
+          ? `Đã copy link ${days} ngày (${token.reused ? 'gia hạn token cũ' : 'token mới'}), đến ${token.expiresAt
+              .toDate()
+              .toLocaleDateString('vi-VN')}.`
+          : `Đã tạo link ${days} ngày — copy thủ công: ${url}`,
+      )
+    } catch (err) {
+      setError(errorMessage(err, 'Không tạo được link QR.'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="mt-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <select
+          aria-label="Hiệu lực link QR"
+          value={days}
+          disabled={!online || busy}
+          onChange={(event) =>
+            setDays(Number(event.target.value) as TokenTtlDays)
+          }
+          className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700 disabled:opacity-50"
+        >
+          <option value={7}>7 ngày</option>
+          <option value={30}>30 ngày</option>
+          {encounter.hasRefraction && <option value={90}>90 ngày</option>}
+        </select>
+        <button
+          type="button"
+          onClick={() => void handleCopy()}
+          disabled={!online || busy}
+          className="rounded-lg border border-teal-300 bg-white px-2.5 py-1 text-xs font-medium text-teal-800 transition hover:bg-teal-50 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {busy ? 'Đang tạo…' : 'Copy link QR'}
+        </button>
+      </div>
+      {!online && (
+        <p className="mt-1 text-xs text-red-700">
+          Cần kết nối mạng để tạo/gia hạn link QR.
+        </p>
+      )}
+      {message && (
+        <p className="mt-1 break-all text-xs text-teal-800">{message}</p>
+      )}
+      {error && <p className="mt-1 text-xs text-red-700">{error}</p>}
+    </div>
+  )
+}
+
 export function DashboardPage() {
   const [online, setOnline] = useState(() =>
     typeof navigator === 'undefined' ? true : navigator.onLine,
@@ -78,6 +166,11 @@ export function DashboardPage() {
   const [apptLoading, setApptLoading] = useState(true)
   const [apptError, setApptError] = useState<string | null>(null)
   const [markingId, setMarkingId] = useState<string | null>(null)
+
+  const [completed, setCompleted] = useState<EncounterWithId[]>([])
+  const [completedLoading, setCompletedLoading] = useState(true)
+  const [completedError, setCompletedError] = useState<string | null>(null)
+  const [staffClaim, setStaffClaim] = useState(false)
 
   const [clock, setClock] = useState(() => new Date())
 
@@ -96,9 +189,36 @@ export function DashboardPage() {
       .finally(() => setApptLoading(false))
   }, [])
 
+  const loadCompleted = useCallback(() => {
+    setCompletedLoading(true)
+    listTodayCompletedEncounters()
+      .then((items) => {
+        setCompleted(items)
+        setCompletedError(null)
+      })
+      .catch((error) => {
+        setCompletedError(
+          errorMessage(error, 'Không tải được lượt khám đã hoàn tất.'),
+        )
+      })
+      .finally(() => setCompletedLoading(false))
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    currentUserIsStaff().then((value) => {
+      if (!cancelled) setStaffClaim(value)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   useEffect(() => {
     function goOnline() {
       setOnline(true)
+      loadCompleted()
+      loadAppointments()
     }
     function goOffline() {
       setOnline(false)
@@ -109,7 +229,7 @@ export function DashboardPage() {
       window.removeEventListener('online', goOnline)
       window.removeEventListener('offline', goOffline)
     }
-  }, [])
+  }, [loadAppointments, loadCompleted])
 
   useEffect(() => {
     const timer = window.setInterval(() => setClock(new Date()), 30_000)
@@ -132,9 +252,12 @@ export function DashboardPage() {
   }, [])
 
   useEffect(() => {
-    const timer = window.setTimeout(loadAppointments, 0)
+    const timer = window.setTimeout(() => {
+      loadAppointments()
+      loadCompleted()
+    }, 0)
     return () => window.clearTimeout(timer)
-  }, [loadAppointments])
+  }, [loadAppointments, loadCompleted])
 
   async function handleNoShow(appointmentId: string) {
     if (
@@ -366,6 +489,71 @@ export function DashboardPage() {
           ))}
         </ul>
       </div>
+
+      {staffClaim && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-base font-semibold text-slate-900">
+              Lượt khám đã hoàn tất hôm nay ({completed.length})
+            </h2>
+            <button
+              type="button"
+              onClick={loadCompleted}
+              disabled={completedLoading}
+              className="text-xs font-medium text-teal-700 hover:underline disabled:text-slate-400"
+            >
+              Tải lại
+            </button>
+          </div>
+
+          {completedLoading && (
+            <p className="mt-3 text-sm text-slate-500">Đang tải…</p>
+          )}
+          {completedError && (
+            <p className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
+              {completedError}
+            </p>
+          )}
+          {!completedLoading &&
+            !completedError &&
+            completed.length === 0 && (
+              <p className="mt-3 text-sm text-slate-500">
+                Hôm nay chưa có lượt khám nào hoàn tất.
+              </p>
+            )}
+
+          <ul className="mt-3 space-y-2">
+            {completed.map((encounter) => (
+              <li
+                key={encounter.id}
+                className="rounded-xl border border-slate-200 px-3 py-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900">
+                      {encounter.patientSnapshot.fullName}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      {encounter.patientSnapshot.patientCode} · lượt{' '}
+                      <span className="font-mono">
+                        {encounter.encounterCode}
+                      </span>
+                      {encounter.hasRefraction ? ' · có đơn kính' : ''}
+                    </p>
+                  </div>
+                  <Link
+                    to={`/clinic/${encounter.id}`}
+                    className="text-xs font-medium text-teal-700 hover:underline"
+                  >
+                    Mở hồ sơ →
+                  </Link>
+                </div>
+                <QuickShareButton encounter={encounter} online={online} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </section>
   )
 }

@@ -9,6 +9,7 @@
  * Đều là TypeScript thuần, không phụ thuộc Firestore/React/Zod.
  */
 
+export * from './bcva'
 export * from './booking'
 export * from './clinical'
 export * from './refraction'

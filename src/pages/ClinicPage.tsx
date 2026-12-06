@@ -31,6 +31,7 @@ import {
   LENS_TYPES,
   LENS_TYPE_LABELS,
   lensFieldVisibility,
+  mergeBcvaFromFinalRx,
   normalizePhone,
   normalizeSearchName,
   PRISM_BASES,
@@ -1709,37 +1710,20 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
 
   async function syncBcvaFromFinalRx(input: RefractionSaveInput) {
     if (!form || !encounter || !online) return
-    const va: VisualAcuity = {
-      ...form.va,
-      bcVaSource: { ...form.va.bcVaSource },
-    }
-    let changed = false
-    const pairs: Array<{
-      side: 'od' | 'os'
-      final: string
-    }> = [
-      { side: 'od', final: input.finalRx.vaOd.trim() },
-      { side: 'os', final: input.finalRx.vaOs.trim() },
-    ]
-    for (const { side, final } of pairs) {
-      if (final === '') continue
-      const bcKey = side === 'od' ? 'bcOd' : 'bcOs'
-      const current = va[bcKey].trim()
-      if (current === '' || va.bcVaSource[side] === 'finalRx') {
-        if (va[bcKey] !== final || va.bcVaSource[side] !== 'finalRx') {
-          va[bcKey] = final
-          va.bcVaSource[side] = 'finalRx'
-          changed = true
-        }
-      }
-    }
-    if (!changed) return
+    const result = mergeBcvaFromFinalRx(form.va, input.finalRx)
+    if (!result.changed) return
     try {
-      const updated = await saveEncounter(encounter.id, { va }, version)
+      const updated = await saveEncounter(
+        encounter.id,
+        { va: result.va },
+        version,
+      )
       setEncounter(updated)
       setVersion(updated.version)
       setStatus(updated.status)
-      setForm((current) => (current ? { ...current, va } : current))
+      setForm((current) =>
+        current ? { ...current, va: result.va } : current,
+      )
     } catch {
       setRefractionMessage(
         'Đã lưu khúc xạ nhưng chưa đồng bộ được BCVA — bấm Đồng bộ dưới ô BCVA.',
@@ -1784,6 +1768,15 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         refractionVersion,
       )
       setRefractionVersion(saved.version)
+      setRefraction((current) =>
+        current
+          ? {
+              ...current,
+              finalVaOd: saved.finalRx.vaOd,
+              finalVaOs: saved.finalRx.vaOs,
+            }
+          : current,
+      )
       setEncounter((current) =>
         current ? { ...current, hasRefraction: true } : current,
       )

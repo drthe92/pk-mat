@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-06 10:45 UTC (refraction-002a)
+Cập nhật: 2026-12-06 10:58 UTC (refraction-002b)
 
 ## Đã xong
 
@@ -152,10 +152,27 @@ Cập nhật: 2026-12-06 10:45 UTC (refraction-002a)
     90 ngày create/update) pass trên Emulator (JRE Temurin 21 ở
     `/tmp/opencode/jdk-21.0.13.1+2-jre`, cổng 18080 tạm vì 8080 bận).
 
+- **refraction-002b (2026-12-06 10:58 UTC):** hoàn thiện đồng bộ BCVA + Copy link QR + gia hạn 90 ngày.
+  - Tách quy tắc BCVA thành hàm thuần `mergeBcvaFromFinalRx()`
+    (`src/core/validators/bcva.ts`), `ClinicPage` dùng lại: ô BCVA trống hoặc
+    nguồn `finalRx` thì ghi đè; nguồn `manual` khác Final Rx thì giữ nguyên và
+    hiện badge mềm “Khác đơn kính cuối (…) — Đồng bộ”. Thêm 7 unit test.
+  - Dashboard `/clinic`: thêm khối **Lượt khám đã hoàn tất hôm nay** + nút nhanh
+    **Copy link QR** trên từng dòng (chọn 7/30/90 ngày trực tiếp; 90 ngày chỉ
+    hiện khi `hasRefraction`), chỉ staff thấy, disable + chú thích khi offline.
+  - `buildLookupUrl` chỉ dùng `VITE_PUBLIC_ORIGIN`, mặc định
+    `https://pk.matcauvong.com` (không lấy origin trình duyệt khi thiếu biến).
+  - VA Final Rx kiểm tra `isValidVaValue` (2 unit test mới); ô VA Khối C đã
+    `maxLength=30` + datalist gợi ý nhanh.
+  - ONLINE-ONLY: xác nhận `src/` không còn `pendingWrites`/`fromCache`/cache
+    offline; Rules `share_tokens` create/update vẫn ép `expiresAt <= now + 90d`.
+  - Test: **78 unit** (69 cũ + 7 BCVA + 2 VA) và **54 Rules** pass trên Emulator
+    (JRE Temurin 21 ở `/tmp/opencode`, cổng 18080 tạm vì 8080 bận).
+
 ## Chưa xong
 
 - Dell5468 không có Java hệ thống; Rules test chạy được bằng JRE Temurin 21
-  portable ở `/tmp/opencode` (54/54 pass sau refraction-002a). Vẫn cần CI xác
+  portable ở `/tmp/opencode` (54/54 pass sau refraction-002b). Vẫn cần CI xác
   nhận lại và nên cài Java cố định trên máy.
 - Cổng tra cứu `/#/lookup?t=` vẫn là placeholder: task refraction-001 mới tạo
   token + QR, chưa đọc payload/khôi phục bệnh án.
@@ -186,6 +203,9 @@ Cập nhật: 2026-12-06 10:45 UTC (refraction-002a)
 - Không có mục mới từ clinic-001. Bốn điểm plan-neon-gap §8.2 đã chốt
   6/12: Email/Password thuần (không Google), `clinicInfo` theo văn bản bác sĩ,
   `guestDob` tùy chọn, ca `Examining` giữ `in_progress`.
+- refraction-002b không phát sinh câu hỏi mới: nút nhanh ở Dashboard mặc định
+  30 ngày, chỉ hiện lựa chọn 90 ngày khi lượt khám có đơn kính; QR luôn dùng
+  `VITE_PUBLIC_ORIGIN` (mặc định domain production).
 - Hai điểm cũ vẫn giữ: ID counter `slot_counters/{YYYY-MM-DD_HHmm}` (không dấu
   hai chấm); "Lịch của tôi" dùng `localStorage` + `get` từng lịch (không mở
   `list` cho anonymous).

@@ -185,7 +185,8 @@ export type BcVaSource = 'finalRx' | 'manual'
 /**
  * Thị lực — luôn string; không parse thành số/ngày.
  * `bcOd/bcOs` là BCVA (thị lực tốt nhất); `bcVaSource` ghi nguồn từng mắt.
- * Task này KHÔNG tự đồng bộ từ Final Rx — việc đồng bộ làm ở task khúc xạ sau.
+ * refraction-002b: khi lưu khúc xạ, BCVA tự đồng bộ từ `finalRx.vaOd/vaOs`
+ * nếu ô đang trống hoặc nguồn là `finalRx`; nguồn `manual` không bị ghi đè.
  */
 export interface VisualAcuity {
   ucOd: string
