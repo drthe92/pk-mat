@@ -78,3 +78,53 @@ Không phát hiện lỗi font tiếng Việt, lề sai, hay QR mờ.
   9–10, lời dặn, hẹn tái khám, chữ ký và legal — chữ ký không bị xé khỏi bảng.
 - QR: ca1/ca2 có 1 `<svg>` QR trong header; ca3 portal không có QR.
 - Không phát sinh lỗi font tiếng Việt, lề, QR mờ hay chữ ký tách khỏi nội dung.
+
+---
+
+## Kết quả sau sửa — print-fix-004 (2026-12-06 16:51 UTC)
+
+- Chạy lại đúng `npx tsx scripts/print-test/render.ts`, cùng `seed.ts` (KHÔNG
+  đổi dữ liệu ca mẫu), ghi đè 9 HTML + 9 PDF.
+- Thay đổi trong `src/core/printEngine`:
+  - QR header clinic thu từ 30 mm → **22 mm** (`.head-qr svg`, `.qr svg`);
+    đo lại trên PDF bằng PyMuPDF: **62,4 × 62,4 pt = 22,0 × 22,0 mm**.
+  - Nhãn dưới QR đổi sang dạng ngắn **“QR hết hạn ngày DD/MM/YYYY”** bằng hàm
+    riêng `formatPrintQrExpiryLabel`; `formatTokenExpiryText` (Dashboard/Portal)
+    giữ nguyên. Portal không có QR SVG vẫn dùng dòng “Bản in từ Cổng tra cứu…”
+    như cũ, không đổi.
+  - Bệnh án (`MedicalRecordPrint`) co gọn: header/title/section/paragraph/table
+    đệm và line-height; chữ chính **10,0 pt** (13,3 px); chẩn đoán gộp 1 dòng;
+    tóm tắt đơn thuốc 2 cột + đường dùng ngắn (OD/OS/OU/PO); Hướng xử trí và
+    Hẹn tái khám xếp 2 cột. **Không bỏ trường nào**, khoảng trống chữ ký giữ
+    **22,1 mm**. Đơn kính/đơn thuốc không co layout (chỉ đổi QR/nhãn).
+
+| File | Dung lượng | Số trang | Ghi chú |
+| --- | ---: | ---: | --- |
+| ca1-benh-an.pdf | 97.002 B | **1** | Từ 2 → 1 trang; đủ 10 dòng tóm tắt đơn thuốc + chữ ký. |
+| ca1-don-kinh.pdf | 63.836 B | 1 | Vẫn 1 trang. |
+| ca1-don-thuoc.pdf | 98.415 B | 2 | Giữ nguyên layout 10 dòng thuốc; trang 2 lặp `thead`, chữ ký + legal cùng trang. |
+| ca2-benh-an.pdf | 98.912 B | **1** | Từ 2 → 1 trang; đủ 4 tầng khúc xạ + 3 lịch sử + lăng kính. |
+| ca2-don-kinh.pdf | 73.793 B | 1 | Vẫn 1 trang. |
+| ca2-don-thuoc.pdf | 72.427 B | 1 | Vẫn 1 trang. |
+| ca3-benh-an.pdf | 83.501 B | **1** | Portal từ 2 → 1 trang; không QR/PII. |
+| ca3-don-kinh.pdf | 65.685 B | 1 | Vẫn 1 trang. |
+| ca3-don-thuoc.pdf | 64.553 B | 1 | Vẫn 1 trang. |
+
+### Kiểm chứng sau sửa
+
+- **QR decode** (PyMuPDF 2.2 render 300 dpi + zxing-cpp 3.2.1): cả **6 file có
+  QR** decode được, đúng URL `https://pk.matcauvong.com/#/lookup?t=<token>`:
+  ca1-benh-an, ca1-don-kinh, ca1-don-thuoc, ca2-benh-an, ca2-don-kinh,
+  ca2-don-thuoc. Ba file ca3 portal không có QR (đúng thiết kế). **Chốt 22 mm**
+  — không cần thử 24 mm.
+- Nhãn mới có mặt trên cả 6 bản in clinic: “QR hết hạn ngày 05/01/2027”
+  (ca1) / “QR hết hạn ngày 06/03/2027” (ca2); dạng dài “Link hết hạn sau N
+  ngày…” **không còn dưới QR**. Ba bản portal ca3 giữ nguyên dòng
+  “Bản in từ Cổng tra cứu — Link hết hạn sau 30 ngày (đến 05/01/2027)” theo
+  yêu cầu không đổi Portal.
+- 3 bệnh án: cả ba **1 trang**; chữ chính 10,0 pt; khoảng trống chữ ký 22,1 mm;
+  đủ mục Lý do khám / Bệnh sử / Tiền sử / Thị lực / Nhãn áp / Khám lâm sàng /
+  Chẩn đoán / Khúc xạ tóm tắt / Đơn thuốc tóm tắt / Hướng xử trí / Hẹn tái khám.
+- Khổ A4 595,0 × 841,9 pt; tiếng Việt trích đúng; ca1-don-thuoc trang 2 vẫn
+  lặp `thead`, chữ ký không tách khỏi bảng.
+- Ca3 portal: không lộ SĐT/địa chỉ/CCCD/giám hộ/`internalDoctorNote`, không QR.

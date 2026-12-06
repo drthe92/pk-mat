@@ -163,6 +163,17 @@ export function formatTokenExpiryText(input: TokenExpiryTextInput): string {
     : `Hiệu lực đến ${date}`
 }
 
+/**
+ * Nhãn NGẮN dưới QR trên bản in (chốt 6/12/2026): "QR hết hạn ngày DD/MM/YYYY".
+ * Tách riêng khỏi `formatTokenExpiryText` để KHÔNG đổi nhãn Dashboard/Portal.
+ */
+export function formatPrintQrExpiryLabel(
+  expiresAt: Date | null | undefined,
+): string {
+  if (!expiresAt) return ''
+  return `QR hết hạn ngày ${formatPrintDate(expiresAt)}`
+}
+
 /** Số ngày còn lại (làm tròn lên), 0 khi đã hết hạn. */
 export function remainingTokenDays(
   expiresAt: Date,
@@ -287,6 +298,11 @@ function isNormalFinding(value: string): boolean {
 
 function routeLabel(route: PrescriptionRoute): string {
   return ROUTE_LABELS[route] ?? route
+}
+
+/** Nhãn đường dùng NGẮN cho tóm tắt đơn thuốc trên bệnh án (giữ đủ nghĩa). */
+function routeLabelShort(route: PrescriptionRoute): string {
+  return route === 'OTHER' ? 'Khác' : route
 }
 
 export interface PrintPatient {
@@ -446,8 +462,8 @@ const PRINT_STYLE = `
   }
   .clinic h1 { font-size: 18px; margin: 0; letter-spacing: .04em; text-transform: uppercase; }
   .clinic p { margin: 2px 0 0; font-size: 12px; }
-  .head-qr { text-align: center; width: 34mm; }
-  .head-qr svg { width: 30mm; height: 30mm; }
+  .head-qr { text-align: center; width: 30mm; }
+  .head-qr svg { width: 22mm; height: 22mm; }
   .head-qr .qr-note { font-size: 10px; margin: 2px 0 0; }
   h2 { text-align: center; font-size: 20px; margin: 14px 0 2px; letter-spacing: .08em; }
   .visit { text-align: center; font-size: 12px; margin: 0 0 10px; }
@@ -480,7 +496,7 @@ const PRINT_STYLE = `
   .glasses-rx table.rx-list th,
   .glasses-rx table.rx-list td { padding: 3px 6px; font-size: 11.5px; line-height: 1.3; }
   .qr { text-align: center; max-width: 56mm; }
-  .qr svg { width: 30mm; height: 30mm; }
+  .qr svg { width: 22mm; height: 22mm; }
   .qr-note { font-size: 10.5px; margin: 3px 0 0; }
   .portal-qr { margin-left: 0; text-align: left; }
   .portal-qr .qr-note { font-size: 11px; }
@@ -493,6 +509,46 @@ const PRINT_STYLE = `
     font-weight: 600;
   }
   .legal { margin-top: 10px; font-size: 10.5px; color: #475569; }
+  /* Bệnh án co gọn (print-fix-004): giảm đệm dọc, KHÔNG bỏ trường nào;
+     body 13,3px = 10pt, khoảng trống chữ ký vẫn 22mm. */
+  .medical-record { font-size: 13.3px; line-height: 1.13; }
+  .medical-record .doc-head { padding-bottom: 3px; }
+  .medical-record .clinic h1 { font-size: 15px; }
+  .medical-record .clinic p { font-size: 11px; margin-top: 1px; }
+  .medical-record .head-qr {
+    display: flex; align-items: center; gap: 1.5mm; width: 58mm;
+  }
+  .medical-record .head-qr .qr-text { flex: 1; text-align: left; }
+  .medical-record .head-qr .qr-note { font-size: 9.5px; line-height: 1.12; margin-top: 1px; }
+  .medical-record h2 { font-size: 16px; margin: 4px 0 0; }
+  .medical-record .visit { font-size: 11.5px; margin: 0 0 2px; }
+  .medical-record .patient { gap: 0 12px; font-size: 13.3px; line-height: 1.2; margin: 3px 0; }
+  .medical-record .patient span b { min-width: 70px; }
+  .medical-record .guardian { margin: 1px 0 3px; font-size: 12px; }
+  .medical-record .meta { margin: 1px 0 3px; font-size: 12.5px; }
+  .medical-record .allergy-box { padding: 2px 6px; margin: 3px 0; }
+  .medical-record section { margin-top: 1px; }
+  .medical-record section h3 { font-size: 12px; margin: 0; padding-bottom: 0; }
+  .medical-record section p { margin: 0; }
+  .medical-record ul { margin: 1px 0; padding-left: 16px; }
+  .medical-record li { margin: 0; }
+  .medical-record .diagnoses { margin: 0.5px 0; }
+  .medical-record table.rx th, .medical-record table.rx td,
+  .medical-record table.exam th, .medical-record table.exam td,
+  .medical-record table.rx-list th, .medical-record table.rx-list td {
+    padding: 0.5px 5px; font-size: 12px; line-height: 1.08;
+  }
+  .medical-record .rx-items {
+    columns: 2; column-gap: 8mm; font-size: 11px; line-height: 1.12;
+  }
+  .medical-record .rx-items li { break-inside: avoid; margin: 0 0 1px; }
+  .medical-record .med-end {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 0 8mm;
+    margin-top: 1px;
+  }
+  .medical-record .med-end section { margin-top: 2px; }
+  .medical-record .footer { margin-top: 4px; }
+  .medical-record .sign .role, .medical-record .sign .date { font-size: 11.5px; }
   .print-doc + .print-doc { break-before: page; page-break-before: always; }
   .page-break { break-after: page; page-break-after: always; }
   .page-break:last-child { break-after: auto; page-break-after: auto; }
@@ -534,17 +590,11 @@ function clinicHeader(
   const contact = [phone ? `ĐT: ${phone}` : '', hours].filter(Boolean).join(' · ')
   const showQr =
     qr?.mode === 'clinic' && Boolean(qr.qrSvg) && Boolean(qr.expiresAt)
-  const expiryText = qr
-    ? formatTokenExpiryText({
-        expiresAt: qr.expiresAt,
-        ttlDays: qr.tokenTtlDays,
-        createdAt: qr.tokenCreatedAt,
-      })
-    : ''
+  const expiryText = qr ? formatPrintQrExpiryLabel(qr.expiresAt) : ''
   const qrHtml = showQr
-    ? `<div class="qr head-qr">${qr?.qrSvg}<p class="qr-note">Quét mã để xem bệnh án/đơn kính</p><p class="qr-note">${escapeHtml(
+    ? `<div class="qr head-qr">${qr?.qrSvg}<div class="qr-text"><p class="qr-note">Quét mã để xem bệnh án/đơn kính</p><p class="qr-note">${escapeHtml(
         expiryText,
-      )}</p></div>`
+      )}</p></div></div>`
     : ''
   return `<header class="doc-head">
     <div class="clinic">
@@ -806,14 +856,14 @@ function diagnosisBlock(diagnoses: Diagnosis[]): string {
     if (eye === 'OS') return '(OS)'
     return '(Hai mắt)'
   }
-  return `<ul>${list
+  return `<p class="diagnoses">${list
     .map(
       (item) =>
-        `<li><b>${escapeHtml(item.name)}</b> ${escapeHtml(
+        `<b>${escapeHtml(item.name)}</b> ${escapeHtml(
           eyeLabel(item.eye),
-        )}${trimText(item.code) ? ` — ${escapeHtml(item.code)}` : ''}</li>`,
+        )}${trimText(item.code) ? ` — ${escapeHtml(item.code)}` : ''}`,
     )
-    .join('')}</ul>`
+    .join('; ')}</p>`
 }
 
 function eyeSummary(eye: FinalRefraction['od'] | null | undefined): string {
@@ -1017,13 +1067,13 @@ function rxItemsSummaryBlock(
   if (items.length === 0) return ''
   return `<section>
     <h3>Đơn thuốc (tóm tắt)</h3>
-    <ul>${items
+    <ul class="rx-items">${items
       .map((item) => {
         const dose = [trimText(item.dosage), trimText(item.frequency)]
           .filter(Boolean)
           .join(', ')
         return `<li><b>${escapeHtml(item.name)}</b> — ${escapeHtml(
-          routeLabel(item.eye),
+          routeLabelShort(item.eye),
         )}${dose ? `: ${escapeHtml(dose)}` : ''}${
           item.durationDays > 0
             ? `, ${escapeHtml(String(item.durationDays))} ngày`
@@ -1084,7 +1134,7 @@ function renderMedicalRecord(data: MedicalRecordPrintData): string {
     : ''
   const hasFollowUp =
     trimText(data.followUpDate) !== '' || followUpNote !== ''
-  return `${clinicHeader(data.clinicInfo, data)}
+  return `<div class="medical-record">${clinicHeader(data.clinicInfo, data)}
     <h2>BỆNH ÁN</h2>
     <p class="visit">Ngày khám: ${escapeHtml(
       formatPrintDate(data.visitDate),
@@ -1123,6 +1173,7 @@ function renderMedicalRecord(data: MedicalRecordPrintData): string {
     </section>
     ${rxSummaryBlock(data)}
     ${rxItemsSummaryBlock(data.prescription)}
+    <div class="med-end">
     ${
       treatment
         ? `<section><h3>Hướng xử trí &amp; Tư vấn</h3><p class="prewrap">${escapeHtml(
@@ -1149,7 +1200,8 @@ function renderMedicalRecord(data: MedicalRecordPrintData): string {
     </section>`
         : ''
     }
-    ${footerBlock(data, 'Bác sĩ điều trị', data.visitDate)}`
+    </div>
+    ${footerBlock(data, 'Bác sĩ điều trị', data.visitDate)}</div>`
 }
 
 function renderPrescription(data: PrescriptionPrintData): string {

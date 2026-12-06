@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-06 16:29 UTC (print-fix-003)
+Cập nhật: 2026-12-06 16:51 UTC (print-fix-004)
 
 ## Đã xong
 
@@ -395,14 +395,35 @@ Cập nhật: 2026-12-06 16:29 UTC (print-fix-003)
     Rules test không chạy được trên máy này (không có Java) — chờ CI.
 
 
+- **print-fix-004 (2026-12-06 16:51 UTC):** QR 22 mm + nhãn ngắn + bệnh án co gọn
+  (chỉ sửa `src/core/printEngine`, không đổi seed/schema/Rules).
+  - **QR header clinic:** 30 → **22 mm** (đo PDF thật 62,4 pt = 22,0 mm). Nhãn
+    dưới QR đổi sang **“QR hết hạn ngày DD/MM/YYYY”** qua hàm riêng
+    `formatPrintQrExpiryLabel`; `formatTokenExpiryText`/nhãn Dashboard giữ
+    nguyên. Portal không QR vẫn dùng dòng “Bản in từ Cổng tra cứu …” như cũ.
+  - **Bệnh án co gọn:** wrapper `.medical-record`, header gọn (QR và chú thích
+    xếp ngang), giảm đệm section/bảng, line-height, chẩn đoán 1 dòng, tóm tắt
+    đơn thuốc 2 cột + route ngắn, Hướng xử trí + Hẹn tái khám 2 cột. Giữ đủ
+    trường, chữ chính **10,0 pt**, khoảng trống chữ ký **22,1 mm**. Đơn
+    kính/đơn thuốc không co layout.
+  - **Render lại 9 PDF/HTML** bằng `scripts/print-test/render.ts` + seed cũ:
+    **8/9 vừa 1 trang**; cả **3 bệnh án về 1 trang**; chỉ `ca1-don-thuoc` còn 2
+    trang (10 dòng thuốc, `thead` lặp, chữ ký cùng trang — giữ nguyên layout).
+    QR 22 mm decode được ở cả 6 file có QR (PyMuPDF 300 dpi + zxing-cpp 3.2.1),
+    đúng URL token; ca3 portal không QR, không lộ PII.
+  - Kiểm chứng: `npm run lint` 0 lỗi, `npm run typecheck` 0 lỗi,
+    `npm run test:unit` **144/144 pass**. Rules chờ CI (máy không có Java).
+    Cập nhật 1 assertion trong `test/unit/print.test.ts` sang nhãn QR mới.
+
 ## Chưa xong
 
 - Dell5468 không có Java hệ thống; Rules test chạy được bằng JRE Temurin 21
   portable ở `/tmp/opencode` (63/63 pass sau lookup-001). Vẫn cần CI xác
   nhận lại và nên cài Java cố định trên máy.
-- Đã in thử PDF A4 headless trên 3 ca giả (print-test-001) và sửa 2 lỗi ngắt
-  trang ở print-fix-003: ca2 đơn kính đã vừa 1 trang, khối khúc xạ tóm tắt
-  không tách. Còn cần in trên máy in A4 thật để chốt lề/ngắt trang.
+- Đã in thử PDF A4 headless trên 3 ca giả (print-test-001), sửa 2 lỗi ngắt
+  trang ở print-fix-003 và co gọn bệnh án ở print-fix-004: 8/9 PDF vừa 1 trang,
+  cả 3 bệnh án 1 trang; chỉ `ca1-don-thuoc` 2 trang (10 dòng thuốc). Còn cần in
+  trên máy in A4 thật để chốt lề/ngắt trang.
 - Portal đọc payload snapshot và in gộp 3 tờ A4 bằng printEngine; chưa có bản
   in lịch sử tóm tắt (chỉ in lượt đang xem).
 - PWA còn TODO. Migration đã có dry-run migrate-002 (7 doc khúc xạ, ghép lịch
@@ -473,6 +494,10 @@ Cập nhật: 2026-12-06 16:29 UTC (print-fix-003)
 - print-001 không phát sinh câu hỏi kiến trúc mới. Chỉ còn việc in thử PDF thật
   trên Chrome/máy in A4 để chốt lề và ngắt trang (môi trường agent không có
   trình duyệt đồ họa).
+- print-fix-004: Portal giữ nguyên dòng “Bản in từ Cổng tra cứu — Link hết hạn
+  sau N ngày (đến DD/MM/YYYY)” theo yêu cầu KHÔNG đổi Portal, dù brief mô tả
+  dòng này là “Hiệu lực đến DD/MM/YYYY”. Nếu muốn Portal cũng dùng dạng ngắn
+  “Hiệu lực đến …”, cần chốt lại rồi sửa `qrBlock` + 2 unit test Portal.
 - print-fix-001: **viện dẫn pháp lý chưa chắc** giữ nguyên hành vi hiện tại, cần
   bác sĩ/Muse xác nhận trước khi đổi: (a) số hiệu Mẫu/Phụ lục của TT 32/2023
   cho bệnh án ngoại trú; (b) quy tắc đệm `0` cho thuốc kiểm soát đặc biệt (task

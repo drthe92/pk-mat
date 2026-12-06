@@ -519,7 +519,7 @@ describe('printEngine — GlassesRxPrint', () => {
     expect(html).toContain('Quét mã để xem bệnh án/đơn kính')
   })
 
-  it('dưới QR in số ngày hiệu lực; không lọt dataQualityFlags/ghi chú/PII', () => {
+  it('dưới QR in nhãn ngắn "QR hết hạn ngày"; không lọt dataQualityFlags/ghi chú/PII', () => {
     const html = buildMedicalRecordHtml({
       ...medicalData('clinic', {
         qrSvg: '<svg id="qr-safe"></svg>',
@@ -528,7 +528,8 @@ describe('printEngine — GlassesRxPrint', () => {
       dataQualityFlags: ['legacyRawVa', 'LEGACY_VA_SECRET'],
     } as MedicalRecordPrintData)
     expect(html).toContain('Quét mã để xem bệnh án/đơn kính')
-    expect(html).toContain('Link hết hạn sau 30 ngày (đến 05/01/2027)')
+    expect(html).toContain('QR hết hạn ngày 05/01/2027')
+    expect(html).not.toContain('Link hết hạn sau 30 ngày (đến 05/01/2027)')
 
     const qrStart = html.indexOf('<svg id="qr-safe">')
     const qrNote = html.slice(qrStart, html.indexOf('</div>', qrStart))
