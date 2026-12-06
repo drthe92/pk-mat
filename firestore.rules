@@ -181,6 +181,44 @@ service cloud.firestore {
             && !(slot in get(overridePath(date)).data.closedSlots));
     }
 
+    // Khách tự hủy lịch CỦA MÌNH trước giờ hẹn: chỉ được đổi trạng thái/hủy,
+    // không được sửa bất kỳ field nội dung nào khác.
+    function ownerCancel() {
+      return signedIn()
+        && resource.data.bookedByUid == request.auth.uid
+        && resource.data.status == 'booked'
+        && request.resource.data.status == 'cancelled'
+        && resource.data.slotStartAt > request.time
+        && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'updatedAt', 'cancelledAt']);
+    }
+
+    // Counter chỉ được giảm 1 khi trong CÙNG batch/transaction có appointment
+    // của chính khách đó chuyển booked -> cancelled, đúng slot của counter.
+    // get() = trạng thái trước batch, getAfter() = sau batch: chứng minh chuyển
+    // trạng thái thật, không phải trỏ vào lịch đã hủy từ trước.
+    function cancelCounterLinked(appointmentId) {
+      return resource.data.count >= 1
+        && request.resource.data.date == resource.data.date
+        && request.resource.data.slotTime == resource.data.slotTime
+        && request.resource.data.count == resource.data.count - 1
+        && request.resource.data.count >= 0
+        && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['count', 'cancelledApptId', 'updatedAt'])
+        && request.resource.data.cancelledApptId is string
+        && request.resource.data.cancelledApptId.size() >= 1
+        && get(appointmentPath(appointmentId)).data.status == 'booked'
+        && get(appointmentPath(appointmentId)).data.bookedByUid
+            == request.auth.uid
+        && getAfter(appointmentPath(appointmentId)).data.status == 'cancelled'
+        && getAfter(appointmentPath(appointmentId)).data.bookedByUid
+            == request.auth.uid
+        && getAfter(appointmentPath(appointmentId)).data.scheduledDate
+            == resource.data.date
+        && getAfter(appointmentPath(appointmentId)).data.scheduledSlot
+            == resource.data.slotTime;
+    }
+
     // Request đặt lịch chỉ hợp lệ khi counter sau ghi trỏ đúng appointment này
     // và chưa vượt 3. Counter rule bên dưới kiểm tra mức tăng +1.
     function bookingCounterLinked(appointmentId) {
@@ -222,9 +260,8 @@ service cloud.firestore {
           )
         && bookingCounterLinked(appointmentId);
 
-      // Phase 1: nhân viên hủy/đổi trạng thái. Khách tự hủy sẽ bổ sung cùng
-      // rule giảm counter trong transaction ở bước nghiệp vụ.
-      allow update: if isStaff();
+      // Staff hủy/đổi trạng thái mọi lúc; khách tự hủy lịch của mình trước giờ.
+      allow update: if isStaff() || ownerCancel();
       allow delete: if false;
     }
 
@@ -245,6 +282,9 @@ service cloud.firestore {
             && newAppointmentMatches());
 
       allow update: if isStaff()
+        || (signedIn()
+            && 'cancelledApptId' in request.resource.data
+            && cancelCounterLinked(request.resource.data.cancelledApptId))
         || (signedIn()
             && validSlotDoc(slotId)
             && request.resource.data.date == resource.data.date

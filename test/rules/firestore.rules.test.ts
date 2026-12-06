@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { afterAll, beforeAll, beforeEach, describe, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import {
   assertFails,
   assertSucceeds,
@@ -20,6 +20,7 @@ import {
 const PROJECT_ID = 'demo-pk-mat'
 const STAFF_UID = 'staff-doctor'
 const ANON_UID = 'anon-booker'
+const OTHER_UID = 'other-anon'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -201,6 +202,45 @@ function tokenData(overrides: Record<string, unknown> = {}) {
   }
 }
 
+async function seedBookedAppointment(
+  appointmentId: string,
+  count: number,
+  overrides: Record<string, unknown> = {},
+) {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore()
+    await setDoc(
+      doc(db, 'appointments', appointmentId),
+      appointmentData({ bookedByUid: ANON_UID, ...overrides }),
+    )
+    await setDoc(
+      doc(db, 'slot_counters', slotId),
+      counterData(count, appointmentId),
+    )
+  })
+}
+
+function cancelBatch(
+  db: ReturnType<typeof anonDb>,
+  appointmentId: string,
+  counterCount: number,
+  appointmentOverrides: Record<string, unknown> = {},
+) {
+  const batch = writeBatch(db)
+  batch.update(doc(db, 'appointments', appointmentId), {
+    status: 'cancelled',
+    cancelledAt: Timestamp.now(),
+    updatedAt: Timestamp.now(),
+    ...appointmentOverrides,
+  })
+  batch.update(doc(db, 'slot_counters', slotId), {
+    count: counterCount,
+    cancelledApptId: appointmentId,
+    updatedAt: Timestamp.now(),
+  })
+  return batch
+}
+
 beforeAll(async () => {
   const { host, port } = emulatorTarget()
   testEnv = await initializeTestEnvironment({
@@ -351,6 +391,141 @@ describe('appointments + slot_counters', () => {
     )
 
     await assertFails(batch.commit())
+  })
+})
+
+describe('khách tự hủy lịch', () => {
+  it('hủy trước giờ hẹn: pass và counter giảm đúng 1', async () => {
+    const appointmentId = 'appt-cancel-ok'
+    await seedBookedAppointment(appointmentId, 2)
+
+    await assertSucceeds(cancelBatch(anonDb(), appointmentId, 1).commit())
+
+    const counter = await getDoc(
+      doc(
+        testEnv.unauthenticatedContext().firestore(),
+        'slot_counters',
+        slotId,
+      ),
+    )
+    expect(counter.data()?.count).toBe(1)
+  })
+
+  it('hủy sau giờ hẹn bị chặn', async () => {
+    const appointmentId = 'appt-cancel-late'
+    await seedBookedAppointment(appointmentId, 1, {
+      slotStartAt: Timestamp.fromMillis(Date.now() - 60 * 60 * 1000),
+    })
+
+    await assertFails(cancelBatch(anonDb(), appointmentId, 0).commit())
+  })
+
+  it('khách khác (uid khác) không hủy hộ được', async () => {
+    const appointmentId = 'appt-cancel-other'
+    await seedBookedAppointment(appointmentId, 1)
+
+    const db = testEnv.authenticatedContext(OTHER_UID).firestore()
+    const batch = writeBatch(db)
+    batch.update(doc(db, 'appointments', appointmentId), {
+      status: 'cancelled',
+      cancelledAt: Timestamp.now(),
+      updatedAt: Timestamp.now(),
+    })
+    batch.update(doc(db, 'slot_counters', slotId), {
+      count: 0,
+      cancelledApptId: appointmentId,
+      updatedAt: Timestamp.now(),
+    })
+
+    await assertFails(batch.commit())
+  })
+
+  it('staff hủy được mọi lúc, kể cả sau giờ hẹn', async () => {
+    const appointmentId = 'appt-staff-cancel'
+    await seedBookedAppointment(appointmentId, 1, {
+      slotStartAt: Timestamp.fromMillis(Date.now() - DAY_MS),
+    })
+
+    const db = staffDb()
+    const batch = writeBatch(db)
+    batch.update(doc(db, 'appointments', appointmentId), {
+      status: 'cancelled',
+      cancelledAt: Timestamp.now(),
+      updatedAt: Timestamp.now(),
+    })
+
+    await assertSucceeds(batch.commit())
+  })
+
+  it('staff cập nhật counter mọi lúc, không cần lịch hủy', async () => {
+    const appointmentId = 'appt-staff-counter'
+    await seedBookedAppointment(appointmentId, 2)
+
+    await assertSucceeds(
+      setDoc(
+        doc(staffDb(), 'slot_counters', slotId),
+        {
+          count: 1,
+          lastApptId: appointmentId,
+          updatedAt: Timestamp.now(),
+        },
+        { merge: true },
+      ),
+    )
+  })
+
+  it('hủy lượt đã cancelled bị chặn', async () => {
+    const appointmentId = 'appt-already-cancelled'
+    await seedBookedAppointment(appointmentId, 1, { status: 'cancelled' })
+
+    await assertFails(cancelBatch(anonDb(), appointmentId, 0).commit())
+  })
+
+  it('hủy kèm sửa guestName hoặc slotStartAt bị chặn', async () => {
+    const appointmentId = 'appt-cancel-tamper'
+    await seedBookedAppointment(appointmentId, 1)
+
+    await assertFails(
+      cancelBatch(anonDb(), appointmentId, 0, {
+        guestName: 'Tên Khác',
+      }).commit(),
+    )
+    await assertFails(
+      cancelBatch(anonDb(), appointmentId, 0, {
+        slotStartAt: Timestamp.fromMillis(Date.now() + 3 * DAY_MS),
+      }).commit(),
+    )
+  })
+
+  it('giảm counter không kèm hủy lịch bị chặn', async () => {
+    const appointmentId = 'appt-no-cancel'
+    await seedBookedAppointment(appointmentId, 2)
+
+    await assertFails(
+      setDoc(
+        doc(anonDb(), 'slot_counters', slotId),
+        {
+          count: 1,
+          cancelledApptId: appointmentId,
+          updatedAt: Timestamp.now(),
+        },
+        { merge: true },
+      ),
+    )
+  })
+
+  it('giảm counter xuống âm bị chặn', async () => {
+    const appointmentId = 'appt-negative-counter'
+    await seedBookedAppointment(appointmentId, 0)
+
+    await assertFails(cancelBatch(anonDb(), appointmentId, -1).commit())
+  })
+
+  it('giảm counter quá 1 bị chặn', async () => {
+    const appointmentId = 'appt-drop-two'
+    await seedBookedAppointment(appointmentId, 3)
+
+    await assertFails(cancelBatch(anonDb(), appointmentId, 1).commit())
   })
 })
 

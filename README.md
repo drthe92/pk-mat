@@ -41,6 +41,8 @@ npm run preview      # xem bản build
 
 Chạy riêng test Rules khi emulator đã bật: `npm run test:rules:run`.
 Test nằm ở `test/rules/*.test.ts`, dùng `@firebase/rules-unit-testing`.
+Hiện có 25 test (gồm 10 test khách tự hủy lịch + giảm `slot_counters`).
+CI chạy các bước trên mỗi push `main`: https://github.com/drthe92/pk-mat/actions
 
 ## Deploy
 
@@ -88,6 +90,7 @@ Spark thuần 100% · 0 Cloud Function · single-operator (`staff:true`) ·
 offline-tolerant không local-first · subdomain `pk.matcauvong.com` ·
 mọi giấy in A4 · QR 30 ngày (xem lượt đó + lịch sử tóm tắt) ·
 giữ cổng tra cứu tối thiểu · kho/bán hàng để Phase 2 ·
+khách tự hủy lịch trước giờ hẹn (chỉ chủ lịch; counter giảm đúng 1) ·
 migrate giữ cả bản ghi test (không làm trong đợt này).
 
 ## Chưa có (cần làm ở bước sau)
@@ -96,5 +99,6 @@ migrate giữ cả bản ghi test (không làm trong đợt này).
   kê đơn, tra cứu, in PDF/QR.
 - Repositories/validators/printEngine thật; UI form; auth guard; PWA.
 - Migration dữ liệu từ Sheets (giữ cả bản ghi test).
-- Project Firebase `pk-matcauvong-emr` (đang tạo, chưa xong) và config thật.
+- Project Firebase `pk-matcauvong-emr` đã tạo (Spark, chưa có web app /
+  Firestore DB / billing) và config thật.
 - App Check, backup cron trên dell5468, deploy production.

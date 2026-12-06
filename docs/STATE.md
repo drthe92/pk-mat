@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-06
+Cập nhật: 2026-12-06 05:16 UTC (scaffold-002)
 
 ## Đã xong (scaffold Phase 1)
 
@@ -16,20 +16,29 @@ Cập nhật: 2026-12-06
   shareTokens get có hạn/thu hồi, cấm anonymous list, cấm delete hồ sơ.
 - `firestore.indexes.json`, `firebase.json` (Firestore :8080, Auth :9099).
 - Test Rules âm tính + dương tính cơ bản; CI lint → typecheck → rules test → build.
+- Khách tự hủy lịch trước giờ hẹn (chốt 2026-12-06): chỉ chủ lịch, chỉ đổi
+  status/updatedAt/cancelledAt, counter giảm đúng 1 qua `cancelledApptId` +
+  `getAfter` (chứng minh booked → cancelled trong cùng batch). Staff vẫn hủy
+  mọi lúc; delete vẫn false.
+- Test Rules: 25/25 pass trên Emulator (10 test mới cho tự hủy + counter).
+- Project Firebase `pk-matcauvong-emr` đã tạo xong (Spark, không Analytics,
+  chưa thêm web app / Firestore / billing); `.env.example` đã điền projectId.
 - README hướng dẫn local/emulator/build/deploy; `.env.example`; `.gitignore`.
 
 ## Chưa xong
 
-- Rules test chưa chạy được trên máy hiện tại vì **thiếu Java** (cần JRE 11+).
+- Dell5468 vẫn chưa có Java (JRE portable cũ đã mất); trên máy khác đã chạy
+  Rules test bằng JRE Temurin 21 tải tạm. Chờ CI xác nhận lại.
 - Repositories/validators/printEngine mới là skeleton TODO.
 - Chưa có module nghiệp vụ, auth guard, PWA, migration, config Firebase thật.
-- Project `pk-matcauvong-emr` đang tạo, chưa có để chạy staging/production.
+- Project `pk-matcauvong-emr` đã tạo nhưng chưa có web app / Firestore DB /
+  billing, nên chưa chạy staging/production.
 
 ## Bước tiếp theo
 
-1. Cài Java trên máy dev (hoặc xác nhận CI xanh) để chạy `npm run test:rules`.
-2. Hoàn tất project Firebase + `.env.local` + tạo 1 tài khoản staff, gán claim
-   `staff: true`.
+1. Xác nhận CI xanh (link Actions trong README) và cài Java trên dell5468.
+2. Tạo web app + Firestore DB trên project `pk-matcauvong-emr`, điền
+   `.env.local`, tạo 1 tài khoản staff, gán claim `staff: true`.
 3. Viết repositories: booking transaction, tiếp nhận walk-in, hàng đợi.
 4. Viết validators (VA string, SĐT, giám hộ <72 tháng) và form khám/khúc xạ.
 5. In A4 client-side + QR token 30 ngày; migration 1 lần từ Sheets.
@@ -38,5 +47,5 @@ Cập nhật: 2026-12-06
 
 - Tên collection bộ đếm: đã dùng `slot_counters` theo Phần B; xác nhận bỏ hẳn
   `slotAvailability` của Phần A (hiện chỉ giữ type deprecated để đối chiếu).
-- Có cần chặn khách tự hủy lịch ở Phase 1 không (Rules hiện chỉ staff hủy).
+  **Chưa chốt — không đổi trong scaffold-002.**
 - Lịch nghỉ: dùng `schedule_overrides` theo Phần B (đã chọn).
