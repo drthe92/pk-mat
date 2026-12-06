@@ -680,18 +680,16 @@ function qrBlock(
   mode: PrintMode,
   _qrSvg: string | null | undefined,
   expiresAt: Date | null | undefined,
-  tokenTtlDays?: number | null,
-  tokenCreatedAt?: Date | null,
+  _tokenTtlDays?: number | null,
+  _tokenCreatedAt?: Date | null,
 ): string {
   if (mode !== 'portal') return ''
-  const expiryText =
-    formatTokenExpiryText({
-      expiresAt,
-      ttlDays: tokenTtlDays,
-      createdAt: tokenCreatedAt,
-    }) || `Hiệu lực đến ${formatPrintDate(expiresAt)}`
-  return `<div class="qr portal-qr"><p class="qr-note">Bản in từ Cổng tra cứu — ${escapeHtml(
-    expiryText,
+  // print-fix-005 (7/12/2026): Portal không in QR nhưng dùng đúng nhãn ngắn,
+  // đồng nhất với dòng dưới QR của bản clinic.
+  const expiryLabel =
+    formatPrintQrExpiryLabel(expiresAt) || 'Bản in từ Cổng tra cứu'
+  return `<div class="qr portal-qr"><p class="qr-note">${escapeHtml(
+    expiryLabel,
   )}</p></div>`
 }
 

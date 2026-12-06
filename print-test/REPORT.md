@@ -128,3 +128,43 @@ Không phát hiện lỗi font tiếng Việt, lề sai, hay QR mờ.
 - Khổ A4 595,0 × 841,9 pt; tiếng Việt trích đúng; ca1-don-thuoc trang 2 vẫn
   lặp `thead`, chữ ký không tách khỏi bảng.
 - Ca3 portal: không lộ SĐT/địa chỉ/CCCD/giám hộ/`internalDoctorNote`, không QR.
+
+---
+
+## Kết quả sau sửa — print-fix-005 (2026-12-06 17:11 UTC)
+
+- Chạy lại đúng `npx tsx scripts/print-test/render.ts`, cùng `seed.ts` (KHÔNG
+  đổi dữ liệu ca mẫu), ghi đè 9 HTML + 9 PDF.
+- Máy vẫn **không có** `pdfinfo`/`pdftotext`; đếm trang/trích text bằng
+  PyMuPDF 2.2 (cùng công cụ với các mục trước).
+- Thay đổi trong `src/core/printEngine` (`qrBlock`, mode `portal`):
+  dòng chân trang Portal từ “Bản in từ Cổng tra cứu — Link hết hạn sau N ngày
+  (đến DD/MM/YYYY)” đổi sang dạng ngắn đồng nhất với nhãn dưới QR bản clinic:
+  **“QR hết hạn ngày DD/MM/YYYY”**, ngày lấy động từ `expiresAt` của token
+  (hàm `formatPrintQrExpiryLabel`). Không đổi logic hạn, Dashboard, bản clinic.
+  Portal vẫn không vẽ QR.
+
+| File | Dung lượng | Số trang | Ghi chú |
+| --- | ---: | ---: | --- |
+| ca1-benh-an.pdf | 97.002 B | 1 | Không đổi số trang (clinic). |
+| ca1-don-kinh.pdf | 63.836 B | 1 | Không đổi số trang (clinic). |
+| ca1-don-thuoc.pdf | 98.415 B | 2 | Giữ nguyên 2 trang (10 dòng thuốc). |
+| ca2-benh-an.pdf | 98.912 B | 1 | Không đổi số trang (clinic). |
+| ca2-don-kinh.pdf | 73.793 B | 1 | Không đổi số trang (clinic). |
+| ca2-don-thuoc.pdf | 72.427 B | 1 | Không đổi số trang (clinic). |
+| ca3-benh-an.pdf | 83.529 B | 1 | Portal; chân trang mới “QR hết hạn ngày 05/01/2027”. |
+| ca3-don-kinh.pdf | 65.713 B | 1 | Portal; chân trang mới cùng ngày. |
+| ca3-don-thuoc.pdf | 64.707 B | 1 | Portal; chân trang mới cùng ngày. |
+
+### Kiểm chứng sau sửa
+
+- Số trang **không đổi**: ca1 1/1/2, ca2 1/1/1, ca3 1/1/1 (PyMuPDF).
+- Dạng dài cũ “Link hết hạn sau” = **0** trên cả 9 PDF và 9 HTML.
+  “Bản in từ Cổng tra cứu” cũng = **0** trên 9 HTML.
+- Wording mới có mặt ở **3 file ca3 (Portal)**: “QR hết hạn ngày 05/01/2027”
+  (token ca3 TTL 30 ngày từ 06/12/2026). Ca1/ca2 giữ nhãn clinic như cũ
+  (05/01/2027 và 06/03/2027).
+- Ca3 portal vẫn không lộ SĐT/địa chỉ/CCCD/giám hộ/`internalDoctorNote`,
+  không có `<svg>` QR.
+- `npm run lint` 0 lỗi, `npm run typecheck` 0 lỗi, `npm run test:unit`
+  **144/144 pass** (repo không có script `npm test`); Rules chờ CI.

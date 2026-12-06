@@ -503,12 +503,13 @@ describe('printEngine — GlassesRxPrint', () => {
     expect(html).toContain('7/10')
   })
 
-  it('portal không vẽ QR, thay bằng dòng bản in cổng tra cứu', () => {
+  it('portal không vẽ QR, chân trang là nhãn ngắn "QR hết hạn ngày"', () => {
     const html = buildGlassesRxHtml(
       glassesData('portal', { qrSvg: '<svg id="qr-secret"></svg>' }),
     )
     expect(html).not.toContain('<svg id="qr-secret">')
-    expect(html).toContain('Bản in từ Cổng tra cứu — Hiệu lực đến 05/01/2027')
+    expect(html).toContain('QR hết hạn ngày 05/01/2027')
+    expect(html).not.toContain('Bản in từ Cổng tra cứu')
   })
 
   it('clinic có QR khi có token + hạn dùng', () => {
@@ -541,25 +542,23 @@ describe('printEngine — GlassesRxPrint', () => {
     }
   })
 
-  it('portal có TTL thì dùng cùng dòng "hết hạn sau N ngày"', () => {
+  it('portal có TTL 7 ngày vẫn dùng nhãn ngắn như bản clinic', () => {
     const html = buildGlassesRxHtml(
       glassesData('portal', { tokenTtlDays: 7 }),
     )
-    expect(html).toContain(
-      'Bản in từ Cổng tra cứu — Link hết hạn sau 7 ngày (đến 05/01/2027)',
-    )
+    expect(html).toContain('QR hết hạn ngày 05/01/2027')
+    expect(html).not.toContain('Link hết hạn sau 7 ngày')
     expect(html).not.toContain('<svg')
   })
 
-  it('portal thiếu ttlDays thì suy N từ createdAt (30 ngày)', () => {
+  it('portal thiếu ttlDays cũng chỉ in ngày hết hạn, không cần suy N', () => {
     const html = buildGlassesRxHtml(
       glassesData('portal', {
         tokenCreatedAt: new Date('2026-12-06T00:00:00Z'),
       }),
     )
-    expect(html).toContain(
-      'Bản in từ Cổng tra cứu — Link hết hạn sau 30 ngày (đến 05/01/2027)',
-    )
+    expect(html).toContain('QR hết hạn ngày 05/01/2027')
+    expect(html).not.toContain('Link hết hạn sau 30 ngày')
   })
 })
 
@@ -681,7 +680,7 @@ describe('printEngine — PII portal vs clinic', () => {
         expect(html).not.toContain(label)
       }
       expect(html).not.toContain(INTERNAL_NOTE)
-      expect(html).toContain('Bản in từ Cổng tra cứu')
+      expect(html).toContain('QR hết hạn ngày')
     }
   })
 

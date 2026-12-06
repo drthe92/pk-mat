@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-06 16:51 UTC (print-fix-004)
+Cập nhật: 2026-12-06 17:11 UTC (print-fix-005)
 
 ## Đã xong
 
@@ -415,6 +415,24 @@ Cập nhật: 2026-12-06 16:51 UTC (print-fix-004)
     `npm run test:unit` **144/144 pass**. Rules chờ CI (máy không có Java).
     Cập nhật 1 assertion trong `test/unit/print.test.ts` sang nhãn QR mới.
 
+- **print-fix-005 (2026-12-06 17:11 UTC):** Portal dùng nhãn QR ngắn (chốt user
+  7/12/2026; chỉ sửa `src/core/printEngine`, không đổi seed/schema/Rules).
+  - **Chân trang Portal** (`qrBlock`) đổi từ “Bản in từ Cổng tra cứu — Link hết
+    hạn sau N ngày (đến DD/MM/YYYY)” sang **“QR hết hạn ngày DD/MM/YYYY”**, dùng
+    lại `formatPrintQrExpiryLabel` với ngày lấy động từ `expiresAt` của token —
+    đồng nhất nhãn dưới QR bản clinic. Không đổi logic hạn, Dashboard, bản
+    clinic; Portal vẫn không vẽ QR. Thiếu `expiresAt` thì chỉ còn “Bản in từ
+    Cổng tra cứu”.
+  - Cập nhật 4 assertion Portal trong `test/unit/print.test.ts`; test TTL 7/90
+    thành “vẫn dùng nhãn ngắn, không in dạng dài”.
+  - Render lại 9 PDF/HTML bằng `scripts/print-test/render.ts` + seed cũ:
+    **số trang không đổi** (ca1 1/1/2, ca2 1/1/1, ca3 1/1/1); “Link hết hạn
+    sau” = 0 trên cả 9 PDF + 9 HTML; 3 file ca3 có “QR hết hạn ngày
+    05/01/2027”; ca3 vẫn không lộ PII/không QR. Chi tiết `print-test/REPORT.md`.
+  - Kiểm chứng: `npm run lint` 0 lỗi, `npm run typecheck` 0 lỗi,
+    `npm run test:unit` **144/144 pass** (repo không có script `npm test`).
+    Rules chờ CI (máy không có Java).
+
 ## Chưa xong
 
 - Dell5468 không có Java hệ thống; Rules test chạy được bằng JRE Temurin 21
@@ -494,10 +512,10 @@ Cập nhật: 2026-12-06 16:51 UTC (print-fix-004)
 - print-001 không phát sinh câu hỏi kiến trúc mới. Chỉ còn việc in thử PDF thật
   trên Chrome/máy in A4 để chốt lề và ngắt trang (môi trường agent không có
   trình duyệt đồ họa).
-- print-fix-004: Portal giữ nguyên dòng “Bản in từ Cổng tra cứu — Link hết hạn
-  sau N ngày (đến DD/MM/YYYY)” theo yêu cầu KHÔNG đổi Portal, dù brief mô tả
-  dòng này là “Hiệu lực đến DD/MM/YYYY”. Nếu muốn Portal cũng dùng dạng ngắn
-  “Hiệu lực đến …”, cần chốt lại rồi sửa `qrBlock` + 2 unit test Portal.
+- print-fix-004: Portal từng giữ dòng “Bản in từ Cổng tra cứu — Link hết hạn
+  sau N ngày (đến DD/MM/YYYY)”. **Đã giải quyết ở print-fix-005 (7/12/2026):**
+  user chốt Portal dùng dạng ngắn “QR hết hạn ngày DD/MM/YYYY”, đồng nhất nhãn
+  dưới QR bản clinic (Portal vẫn không in QR).
 - print-fix-001: **viện dẫn pháp lý chưa chắc** giữ nguyên hành vi hiện tại, cần
   bác sĩ/Muse xác nhận trước khi đổi: (a) số hiệu Mẫu/Phụ lục của TT 32/2023
   cho bệnh án ngoại trú; (b) quy tắc đệm `0` cho thuốc kiểm soát đặc biệt (task
