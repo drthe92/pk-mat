@@ -1,0 +1,98 @@
+name: Deploy (GitHub Pages)
+
+# Deploy tĩnh lên GitHub Pages từ nhánh main — hosting duy nhất (chốt 6/12/2026,
+# plan-neon-gap §4). KHÔNG dùng Firebase Hosting, KHÔNG sửa ci.yml.
+#
+# Secrets (repo Settings → Secrets and variables → Actions) — nạp sau khi xong
+# checklist docs/deploy-console-checklist.md:
+#   VITE_FIREBASE_API_KEY, VITE_FIREBASE_AUTH_DOMAIN,
+#   VITE_FIREBASE_PROJECT_ID, VITE_FIREBASE_STORAGE_BUCKET,
+#   VITE_FIREBASE_MESSAGING_SENDER_ID, VITE_FIREBASE_APP_ID,
+#   VITE_PUBLIC_ORIGIN
+#
+# QUAN TRỌNG: khi secrets CHƯA được nạp, các biến chỉ là chuỗi rỗng; build vẫn
+# PHẢI pass (firebaseClient fallback 'demo-api-key' / app shell hiện cảnh báo).
+# Nhờ vậy workflow này không fail trước khi phần Firebase Console hoàn tất;
+# bản deploy lúc đó chỉ là app shell chưa nối dữ liệu. Không thêm bước chặn
+# "thiếu secret thì dừng" ở đây.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: lint → typecheck → rules test → build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Java (Firestore Emulator)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Pre-download Firestore Emulator
+        run: npx firebase setup:emulators:firestore
+
+      - name: Rules tests (Firestore Emulator)
+        run: npm run test:rules
+
+      - name: Build (env từ GitHub Secrets; rỗng vẫn pass nhờ fallback)
+        run: npm run build
+        env:
+          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ secrets.VITE_FIREBASE_AUTH_DOMAIN }}
+          VITE_FIREBASE_PROJECT_ID: ${{ secrets.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_STORAGE_BUCKET: ${{ secrets.VITE_FIREBASE_STORAGE_BUCKET }}
+          VITE_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.VITE_FIREBASE_MESSAGING_SENDER_ID }}
+          VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID }}
+          VITE_PUBLIC_ORIGIN: ${{ secrets.VITE_PUBLIC_ORIGIN }}
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload dist/ artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: dist
+
+  deploy:
+    name: Deploy GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
