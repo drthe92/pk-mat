@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-06 15:20 UTC (print-fix-001)
+Cập nhật: 2026-12-06 15:50 UTC (print-fix-002)
 
 ## Đã xong
 
@@ -336,6 +336,13 @@ Cập nhật: 2026-12-06 15:20 UTC (print-fix-001)
   - **P2:** in Cân nặng lên Bệnh án khi <72 tháng hoặc có số; Rules chặn `secondaryPhone` trong payload; lề `12mm 15mm 14mm 15mm`; số lượng thuốc 1..9 đệm `01..09`; khung Dị ứng viền đậm; nhãn “Hướng xử trí & Tư vấn”; chỉ in Hẹn tái khám khi có dữ liệu; LookupPage dùng `expiryText` (không còn `formatDate`).
   - **Dọn offline:** `getClinicInfo` không còn nuốt lỗi offline (ném `ClinicError('offline')`); 3 chỗ in ở ClinicPage dùng `clinicInfo` tải sẵn và dừng in nếu null; comment offline cũ đã chỉnh; gắn nhãn **LỖI THỜI 6/12/2026** vào các mục offline trong 3 file plan/design.
   - **Test:** **137 unit** (131 cũ + 6 mới cho tuổi/chẩn đoán/bảng ngang/VA 4 hàng/CL+lịch sử/in trọn bộ) và **64 Rules** pass trên Emulator (JRE Temurin 21 `/tmp/opencode/jdk-21.0.13.1+2-jre`, cổng 18080). `lint` 0 lỗi, `typecheck` 0 lỗi, `build` pass. Chưa in thử giấy thật (theo checklist §6 review).
+
+- **print-fix-002 (2026-12-06 15:50 UTC):** nạp Old Rx đầy đủ + drawer lịch sử khám + ngày khám ở danh sách trùng SĐT.
+  - **Old Rx:** `OldRefraction` thêm `prism?: PrismPair | null`, `vaOd?/vaOs?: string | null`, `note?: string` (≤500). `formFromOldFinalRx` tách sang `src/core/refraction/oldRxForm.ts`, chép đủ SPH/CYL/AXIS, ADD, PD xa/gần, VA, lăng kính; **không chép `note`** (để bác sĩ ghi tay). Form khúc xạ có ô VA kính cũ OD/OS + ghi chú và hiển thị lăng kính cũ; validator chặn VA >30 ký tự/dạng ngày và note >500. Rules `validOldRx` cho phép 3 trường mới (prism 0.25–20Δ, base BI/BO/BU/BD) và vẫn tương thích doc cũ không có trường. Bệnh án in thêm VA/ghi chú/lăng kính cũ ở khối “Kính cũ (Old Rx)”, ẩn nếu trống.
+  - **Drawer “Lịch sử khám cũ”:** nút mở ở header VisitWorkspace (ẩn khi lần khám đầu); drawer phải hiển thị tối đa 5 lượt trước lượt hiện tại, ngày giảm dần, mỗi dòng Ngày | Chẩn đoán chính | Final Rx rút gọn OD/OS | Loại tròng. Dùng `listRxHistory` đã sửa ở print-fix-001 (diagnoses + lensType) và helper thuần `historyRowsForDrawer`.
+  - **Danh sách trùng SĐT:** mỗi thành viên thêm “Lần khám gần nhất: DD/MM/YYYY” hoặc “Chưa khám lần nào”; query hẹp `encounters` `limit(1)` qua `getLatestVisitDate`, không đọc toàn bảng.
+  - **Kiểm chứng (c):** lịch sử ≤5 trên Bệnh án/Đơn kính đã có từ print-fix-001 (`historyBlock`, limit mặc định 5) — task này chỉ kiểm chứng, không sửa lại.
+  - Test: **144 unit** (137 cũ + 4 oldRx + 3 history) và **66 Rules** (64 cũ + 2 oldRx prism/VA) pass trên Emulator; `lint`/`typecheck`/`build` 0 lỗi.
 
 ## Chưa xong
 

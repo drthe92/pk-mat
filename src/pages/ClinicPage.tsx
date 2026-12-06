@@ -8,6 +8,7 @@ import {
   findPatientsByPhone,
   getClinicInfo,
   getEncounter,
+  getLatestVisitDate,
   getOldRx,
   getPatient,
   getPrescription,
@@ -55,6 +56,7 @@ import {
 } from '../core/validators'
 import {
   buildLookupUrl,
+  formatPrintDate,
   formatTokenExpiryCountdown,
   printGlassesRx,
   printMedicalRecord,
@@ -67,6 +69,14 @@ import {
   type PrintSection,
 } from '../core/printEngine'
 import { currentUserIsStaff } from '../core/auth/staffClaim'
+import {
+  formFromOldFinalRx,
+  type OldRxFormFields,
+} from '../core/refraction/oldRxForm'
+import {
+  formatLastVisitLabel,
+  historyRowsForDrawer,
+} from '../core/refraction/history'
 import type {
   ClinicInfo,
   ContactLensSpec,
@@ -89,6 +99,7 @@ import type {
   PrismSpec,
   Refraction,
   RefractionEye,
+  ShareTokenHistoryItem,
   ShareTokenPayload,
   SubjectiveRefraction,
   VisualAcuity,
@@ -185,13 +196,7 @@ interface EyeForm {
   axis: string
 }
 
-interface RefractionForm {
-  oldOd: EyeForm
-  oldOs: EyeForm
-  oldAddOd: string
-  oldAddOs: string
-  oldPd: string
-  oldPdNear: string
+interface RefractionForm extends OldRxFormFields {
   objMethod: ObjectiveRefraction['method'] | ''
   objCycloplegicAgent: string
   objOd: EyeForm
@@ -236,6 +241,13 @@ function emptyRefractionForm(): RefractionForm {
     oldAddOs: '',
     oldPd: '',
     oldPdNear: '',
+    oldVaOd: '',
+    oldVaOs: '',
+    oldNote: '',
+    oldPrismOdPower: '',
+    oldPrismOdBase: '',
+    oldPrismOsPower: '',
+    oldPrismOsBase: '',
     objMethod: '',
     objCycloplegicAgent: '',
     objOd: emptyEyeForm(),
@@ -306,6 +318,13 @@ function refractionFormFromRecord(rx: Refraction): RefractionForm {
     oldAddOs: numberToInput(rx.oldRx?.addOs),
     oldPd: numberToInput(rx.oldRx?.pd),
     oldPdNear: numberToInput(rx.oldRx?.pdNear),
+    oldVaOd: rx.oldRx?.vaOd ?? '',
+    oldVaOs: rx.oldRx?.vaOs ?? '',
+    oldNote: rx.oldRx?.note ?? '',
+    oldPrismOdPower: numberToInput(rx.oldRx?.prism?.od?.power),
+    oldPrismOdBase: rx.oldRx?.prism?.od?.base ?? '',
+    oldPrismOsPower: numberToInput(rx.oldRx?.prism?.os?.power),
+    oldPrismOsBase: rx.oldRx?.prism?.os?.base ?? '',
     objMethod: rx.objective?.method ?? '',
     objCycloplegicAgent: rx.objective?.cycloplegicAgent ?? '',
     objOd: eyeToForm(rx.objective?.od),
@@ -336,18 +355,6 @@ function refractionFormFromRecord(rx: Refraction): RefractionForm {
     contactDiaOs: numberToInput(rx.contactLensSpec?.diaOs),
     contactBrand: rx.contactLensSpec?.brand ?? '',
     contactWear: rx.contactLensSpec?.wearSchedule ?? '',
-  }
-}
-
-function formFromOldFinalRx(finalRx: FinalRefraction, old: RefractionForm) {
-  return {
-    ...old,
-    oldOd: eyeToForm(finalRx.od),
-    oldOs: eyeToForm(finalRx.os),
-    oldAddOd: numberToInput(finalRx.addOd),
-    oldAddOs: numberToInput(finalRx.addOs),
-    oldPd: numberToInput(finalRx.pdFar),
-    oldPdNear: numberToInput(finalRx.pdNear),
   }
 }
 
@@ -432,6 +439,14 @@ function prismFromForm(form: RefractionForm): PrismPair | null {
   return { od, os }
 }
 
+/** Lăng kính kính cũ — độc lập loại tròng hiện tại, bỏ trống cả hai = null. */
+function oldPrismFromForm(form: RefractionForm): PrismPair | null {
+  const od = prismEyeFromForm(form.oldPrismOdPower, form.oldPrismOdBase)
+  const os = prismEyeFromForm(form.oldPrismOsPower, form.oldPrismOsBase)
+  if (od === null && os === null) return null
+  return { od, os }
+}
+
 function eyeFormHasData(eye: EyeForm): boolean {
   return eye.sph.trim() !== '' || eye.cyl.trim() !== '' || eye.axis.trim() !== ''
 }
@@ -468,6 +483,10 @@ function refractionSaveInputFromForm(
     addOs: parseNumberInput(form.oldAddOs),
     pd: parseNumberInput(form.oldPd),
     pdNear: parseNumberInput(form.oldPdNear),
+    prism: oldPrismFromForm(form),
+    vaOd: form.oldVaOd.trim(),
+    vaOs: form.oldVaOs.trim(),
+    note: form.oldNote.trim(),
   }
   const finalRx: FinalRefraction = {
     od: formToEye(form.finalOd),
@@ -506,6 +525,9 @@ function refractionValidationInputFromForm(
       addOs: input.oldRx.addOs,
       pd: input.oldRx.pd,
       pdNear: parseNumberInput(form.oldPdNear),
+      vaOd: input.oldRx.vaOd,
+      vaOs: input.oldRx.vaOs,
+      note: input.oldRx.note,
     },
     objective: input.objective
       ? { od: input.objective.od, os: input.objective.os, method: input.objective.method }
@@ -627,6 +649,26 @@ function formatClockTime(date: Date): string {
   }).format(date)
 }
 
+function prismText(power: string, base: PrismBase | ''): string {
+  const parsed = parseNumberInput(power)
+  if (parsed === null || base === '') return '—'
+  return `${parsed.toFixed(2)}Δ ${base}`
+}
+
+function signedDp(value: number | null | undefined): string {
+  if (value === null || value === undefined) return '—'
+  return value > 0 ? `+${value.toFixed(2)}` : value.toFixed(2)
+}
+
+function shortEyeRx(eye: RefractionEye | null | undefined): string {
+  if (!eye) return '—'
+  const axis =
+    eye.axis === null || eye.axis === undefined
+      ? '—'
+      : `${Math.round(eye.axis)}°`
+  return `S ${signedDp(eye.sph)} · C ${signedDp(eye.cyl)} · A ${axis}`
+}
+
 function statusLabel(status: EncounterStatus): string {
   switch (status) {
     case 'in_progress':
@@ -694,6 +736,7 @@ function ReceptionView({
   const navigate = useNavigate()
   const [phone, setPhone] = useState(initialPhone)
   const [results, setResults] = useState<PatientWithId[] | null>(null)
+  const [lastVisits, setLastVisits] = useState<Record<string, string | null>>({})
   const [searching, setSearching] = useState(false)
   const [searchError, setSearchError] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
@@ -748,6 +791,20 @@ function ReceptionView({
     try {
       const found = await findPatientsByPhone(phone)
       setResults(found)
+      const visits = await Promise.all(
+        found.map(async (item) => {
+          try {
+            return { id: item.id, date: await getLatestVisitDate(item.id) }
+          } catch {
+            return { id: item.id, date: undefined as string | null | undefined }
+          }
+        }),
+      )
+      const map: Record<string, string | null> = {}
+      for (const visit of visits) {
+        if (visit.date !== undefined) map[visit.id] = visit.date
+      }
+      setLastVisits(map)
       if (found.length === 0) {
         setShowNew(true)
         setForm((current) => ({ ...current, phone }))
@@ -925,6 +982,15 @@ function ReceptionView({
                       : patient.gender === 'F'
                         ? 'Nữ'
                         : 'Khác'}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Lần khám gần nhất:{' '}
+                    {formatLastVisitLabel(
+                      patient.id in lastVisits
+                        ? lastVisits[patient.id]
+                        : undefined,
+                      formatPrintDate,
+                    )}
                   </p>
                 </div>
                 <button
@@ -1321,6 +1387,8 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   const [sharing, setSharing] = useState(false)
   const [shareTokens, setShareTokens] = useState<ShareTokenWithId[]>([])
   const [revokingTokenId, setRevokingTokenId] = useState<string | null>(null)
+  const [historyItems, setHistoryItems] = useState<ShareTokenHistoryItem[]>([])
+  const [historyOpen, setHistoryOpen] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -1399,12 +1467,14 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
           }
         }
 
-        const [savedRx, latestRx, activeTokens] = await Promise.all([
+        const [savedRx, latestRx, activeTokens, history] = await Promise.all([
           getRefraction(encounterId).catch(() => null),
           getOldRx(found.patientId).catch(() => null),
           listEncounterShareTokens(encounterId).catch(() => []),
+          listRxHistory(found.patientId, found.visitDate, 5).catch(() => []),
         ])
         if (!cancelled) {
+          setHistoryItems(history)
           setShareTokens(activeTokens)
           const activeToken = activeTokens[0] ?? null
           if (activeToken) {
@@ -2810,6 +2880,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   const guardianMissing =
     isGuardianRequired(snapshot.dob) && guardian === null
   const rxVisibility = lensFieldVisibility(refraction.lensType)
+  const historyRows = historyRowsForDrawer(historyItems)
   const hasRefractionData =
     encounter.hasRefraction || hasRefractionFormData(refraction)
   const bcvaDiff = {
@@ -2844,6 +2915,15 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {historyItems.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setHistoryOpen(true)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
+            >
+              Lịch sử khám cũ
+            </button>
+          )}
           <span
             className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${statusClass(
               status,
@@ -3719,6 +3799,58 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                   />
                 </label>
               </div>
+              <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                <label className="text-xs text-slate-600">
+                  VA kính cũ OD
+                  <input
+                    list="va-suggestions"
+                    value={refraction.oldVaOd}
+                    maxLength={30}
+                    onChange={(event) =>
+                      updateRefraction('oldVaOd', event.target.value)
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                  />
+                </label>
+                <label className="text-xs text-slate-600">
+                  VA kính cũ OS
+                  <input
+                    list="va-suggestions"
+                    value={refraction.oldVaOs}
+                    maxLength={30}
+                    onChange={(event) =>
+                      updateRefraction('oldVaOs', event.target.value)
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                  />
+                </label>
+              </div>
+              <label className="mt-2 block text-xs text-slate-600">
+                Ghi chú kính cũ (không tự chép từ lần trước)
+                <input
+                  value={refraction.oldNote}
+                  maxLength={500}
+                  onChange={(event) =>
+                    updateRefraction('oldNote', event.target.value)
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                />
+              </label>
+              {(refraction.oldPrismOdPower.trim() !== '' ||
+                refraction.oldPrismOsPower.trim() !== '') && (
+                <p className="mt-2 rounded-lg bg-white px-2 py-1.5 text-xs text-slate-600">
+                  <span className="font-medium">Lăng kính kính cũ:</span> OD{' '}
+                  {prismText(
+                    refraction.oldPrismOdPower,
+                    refraction.oldPrismOdBase,
+                  )}{' '}
+                  · OS{' '}
+                  {prismText(
+                    refraction.oldPrismOsPower,
+                    refraction.oldPrismOsBase,
+                  )}
+                </p>
+              )}
             </div>
             )}
           </section>
@@ -4571,6 +4703,69 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
           </button>
         </div>
       </div>
+      {historyOpen && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Lịch sử khám cũ"
+        >
+          <button
+            type="button"
+            aria-label="Đóng lịch sử khám cũ"
+            onClick={() => setHistoryOpen(false)}
+            className="absolute inset-0 bg-slate-900/40"
+          />
+          <aside className="relative flex h-full w-full max-w-md flex-col overflow-y-auto bg-white p-4 shadow-2xl sm:p-5">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">
+                  Lịch sử khám cũ
+                </h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  Tối đa 5 lần khám gần nhất trước lượt này, ngày giảm dần.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(false)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
+              >
+                Đóng
+              </button>
+            </div>
+
+            <ul className="mt-4 space-y-3">
+              {historyRows.map((row, index) => (
+                <li
+                  key={`${row.visitDate}-${index}`}
+                  className="rounded-xl border border-slate-200 p-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-sm font-semibold text-slate-900">
+                      {formatPrintDate(row.visitDate)}
+                    </p>
+                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">
+                      {row.lensType
+                        ? (LENS_TYPE_LABELS[row.lensType] ?? row.lensType)
+                        : '—'}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs text-slate-600">
+                    <span className="font-medium">Chẩn đoán chính:</span>{' '}
+                    {row.diagnosis || '—'}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-700">
+                    <span className="font-medium">Final Rx:</span> OD{' '}
+                    {shortEyeRx(row.finalRx?.od)} · OS{' '}
+                    {shortEyeRx(row.finalRx?.os)}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          </aside>
+        </div>
+      )}
     </section>
   )
 }

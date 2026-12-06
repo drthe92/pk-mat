@@ -313,6 +313,13 @@ export interface OldRefraction {
   pd: number | null
   /** PD gần (mm); luôn ≤ pd. */
   pdNear?: number | null
+  /** Lăng kính kính cũ (tùy chọn, cùng kiểu Final Rx). */
+  prism?: PrismPair | null
+  /** Thị lực với kính cũ; chuỗi VA hoặc null. */
+  vaOd?: string | null
+  vaOs?: string | null
+  /** Ghi chú kính cũ do bác sĩ nhập tay (≤ 500 ký tự). */
+  note?: string
 }
 
 export interface ObjectiveRefraction {

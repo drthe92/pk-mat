@@ -308,6 +308,11 @@ export interface RefractionValidationInput {
     addOs: number | null
     pd: number | null
     pdNear?: number | null
+    /** Thị lực với kính cũ (tùy chọn). */
+    vaOd?: string | null
+    vaOs?: string | null
+    /** Ghi chú kính cũ (tùy chọn, ≤ 500 ký tự). */
+    note?: string | null
   }
   objective: {
     od: RefractionEyeDraft
@@ -449,6 +454,29 @@ export function validateRefraction(
     oldPdNear > input.oldRx.pd
   ) {
     errors['oldRx.pdNear'] = 'PD gần phải nhỏ hơn hoặc bằng PD xa.'
+  }
+  if (
+    input.oldRx.vaOd !== undefined &&
+    input.oldRx.vaOd !== null &&
+    !isValidVaValue(input.oldRx.vaOd)
+  ) {
+    errors['oldRx.vaOd'] =
+      'VA kính cũ OD phải là chuỗi ≤ 30 ký tự, không phải ngày.'
+  }
+  if (
+    input.oldRx.vaOs !== undefined &&
+    input.oldRx.vaOs !== null &&
+    !isValidVaValue(input.oldRx.vaOs)
+  ) {
+    errors['oldRx.vaOs'] =
+      'VA kính cũ OS phải là chuỗi ≤ 30 ký tự, không phải ngày.'
+  }
+  if (
+    input.oldRx.note !== undefined &&
+    input.oldRx.note !== null &&
+    input.oldRx.note.length > 500
+  ) {
+    errors['oldRx.note'] = 'Ghi chú kính cũ tối đa 500 ký tự.'
   }
 
   if (input.objective) {

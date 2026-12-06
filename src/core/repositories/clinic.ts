@@ -18,6 +18,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -253,7 +254,31 @@ export async function getPatient(
   return { ...(snapshot.data() as Patient), id: snapshot.id }
 }
 
-export interface NewPatientInput extends PatientDraft {
+/**
+ * Ngày khám gần nhất của 1 bệnh nhân — query hẹp `limit(1)`, không đọc toàn
+ * bảng `encounters`. Dùng cho danh sách trùng SĐT ở màn tiếp nhận.
+ */
+export async function getLatestVisitDate(
+  patientId: string,
+): Promise<IsoDate | null> {
+  const { db } = getFirebaseClient()
+  try {
+    const snapshot = await getDocs(
+      query(
+        collection(db, 'encounters'),
+        where('patientId', '==', patientId),
+        orderBy('visitDate', 'desc'),
+        limit(1),
+      ),
+    )
+    const first = snapshot.docs[0]
+    if (!first) return null
+    const data = first.data() as Encounter
+    return data.visitDate ?? null
+  } catch (error) {
+    throw mapFirestoreError(error)
+  }
+}export interface NewPatientInput extends PatientDraft {
   secondaryPhone?: string | null
   nationalId?: string | null
   address?: string | null

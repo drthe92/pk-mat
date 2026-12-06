@@ -1167,6 +1167,42 @@ describe('refraction-001: khúc xạ + share token QR', () => {
       deleteDoc(doc(staffDb(), 'refractions', 'encounter-rx')),
     )
   })
+
+  it('old Rx có prism + VA + note hợp lệ = pass', async () => {
+    const data = refractionData()
+    const withExtras = {
+      ...data,
+      oldRx: {
+        ...(data.oldRx as Record<string, unknown>),
+        prism: {
+          od: { power: 2, base: 'BO' },
+          os: null,
+        },
+        vaOd: '10/10',
+        vaOs: '9/10',
+        note: 'Kính cũ đeo 2 năm',
+      },
+    }
+
+    await assertSucceeds(
+      setDoc(doc(staffDb(), 'refractions', 'encounter-rx'), withExtras),
+    )
+  })
+
+  it('old Rx VA quá 30 ký tự = deny', async () => {
+    const data = refractionData()
+    const bad = {
+      ...data,
+      oldRx: {
+        ...(data.oldRx as Record<string, unknown>),
+        vaOd: 'a'.repeat(31),
+      },
+    }
+
+    await assertFails(
+      setDoc(doc(staffDb(), 'refractions', 'encounter-rx'), bad),
+    )
+  })
 })
 
 describe('share_tokens — trần 90 ngày (Neon reconcile §6.3)', () => {

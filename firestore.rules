@@ -171,8 +171,31 @@ service cloud.firestore {
             || (eye.axis is number && eye.axis >= 0 && eye.axis <= 180));
     }
 
+    function validPrismSpec(spec) {
+      return spec is map
+        && spec.power is number
+        && spec.power >= 0.25 && spec.power <= 20
+        && spec.base in ['BI', 'BO', 'BU', 'BD'];
+    }
+
+    function validPrismPair(prism) {
+      return prism is map
+        && (prism.od == null || validPrismSpec(prism.od))
+        && (prism.os == null || validPrismSpec(prism.os));
+    }
+
     function validOldRx(rx) {
-      return rx is map && validEyeRx(rx.od) && validEyeRx(rx.os);
+      return rx is map && validEyeRx(rx.od) && validEyeRx(rx.os)
+        // Các trường mới (print-fix-002) là tùy chọn để tương thích doc cũ.
+        && (!('prism' in rx)
+            || rx.prism == null || validPrismPair(rx.prism))
+        && (!('vaOd' in rx)
+            || rx.vaOd == null || isVaValue(rx.vaOd))
+        && (!('vaOs' in rx)
+            || rx.vaOs == null || isVaValue(rx.vaOs))
+        && (!('note' in rx)
+            || rx.note == null
+            || (rx.note is string && rx.note.size() <= 500));
     }
 
     function validFinalRx(rx) {

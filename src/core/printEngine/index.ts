@@ -865,6 +865,28 @@ function contactLensBlock(spec: ContactLensSpec | null | undefined): string {
     }`
 }
 
+function oldRxExtraBlock(oldRx: OldRefraction): string {
+  const vaOd = trimText(oldRx.vaOd)
+  const vaOs = trimText(oldRx.vaOs)
+  const vaLine =
+    vaOd || vaOs
+      ? `<p><b>Thị lực với kính cũ:</b> OD ${escapeHtml(
+          vaOd || '—',
+        )} · OS ${escapeHtml(vaOs || '—')}</p>`
+      : ''
+  const prismLine =
+    oldRx.prism?.od != null || oldRx.prism?.os != null
+      ? `<p><b>Lăng kính kính cũ:</b> OD ${escapeHtml(
+          fmtPrism(oldRx.prism?.od),
+        )} / OS ${escapeHtml(fmtPrism(oldRx.prism?.os))}</p>`
+      : ''
+  const note = trimText(oldRx.note)
+  const noteLine = note
+    ? `<p class="prewrap"><b>Ghi chú kính cũ:</b> ${escapeHtml(note)}</p>`
+    : ''
+  return `${vaLine}${prismLine}${noteLine}`
+}
+
 function rxSummaryBlock(data: MedicalRecordPrintData): string {
   const glasses = data.glassesRx
   const oldRx = data.oldRx
@@ -893,7 +915,7 @@ function rxSummaryBlock(data: MedicalRecordPrintData): string {
   const oldLine = oldRx
     ? `<p><b>Kính cũ (Old Rx):</b> OD ${escapeHtml(
         eyeSummary(oldRx.od),
-      )} · OS ${escapeHtml(eyeSummary(oldRx.os))}</p>`
+      )} · OS ${escapeHtml(eyeSummary(oldRx.os))}</p>${oldRxExtraBlock(oldRx)}`
     : ''
   const objectiveLine = objective
     ? `<p><b>Khúc xạ khách quan:</b> OD ${escapeHtml(
