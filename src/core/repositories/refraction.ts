@@ -1,0 +1,430 @@
+/**
+ * Repository Khúc xạ + Kê đơn kính + Token QR — toàn bộ Firestore nằm ở đây.
+ * UI không gọi thẳng SDK.
+ *
+ * Quyết định đã chốt:
+ * - `refractions/{encounterId}` tách document riêng khỏi encounter để KTV khúc
+ *   xạ và bác sĩ không đè nhau (design-neon §7).
+ * - Optimistic locking mềm: `version` +1 mỗi lần lưu; lệch báo "Hồ sơ vừa được
+ *   sửa, tải bản mới". Không transaction để vẫn lưu được khi offline.
+ * - QR dùng capability link `share_tokens/{tokenId}`; token 192-bit base64url,
+ *   mặc định 30 ngày, đơn kính in có thể chọn 90 ngày.
+ * - Token chỉ chứa URL `.../#/lookup?t=<tokenId>` — không có PII trong URL.
+ */
+
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+} from 'firebase/firestore'
+import { getFirebaseClient } from '../firebaseClient'
+import { ClinicError, VERSION_CONFLICT_MESSAGE } from './clinic'
+import type {
+  ClinicInfo,
+  ContactLensSpec,
+  FinalRefraction,
+  IsoDate,
+  LensType,
+  ObjectiveRefraction,
+  OldRefraction,
+  Refraction,
+  ShareToken,
+  ShareTokenHistoryItem,
+  ShareTokenPayload,
+  WithId,
+} from '../../types/firestore'
+
+export type RefractionWithId = WithId<Refraction>
+export type ShareTokenWithId = WithId<ShareToken>
+
+export const DEFAULT_TOKEN_DAYS = 30
+export const MAX_TOKEN_DAYS = 90
+const MAX_HISTORY = 20
+const TOKEN_BYTES = 24
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isPermissionDenied(error: unknown): boolean {
+  return (
+    isRecord(error) && (error as { code?: unknown }).code === 'permission-denied'
+  )
+}
+
+function isOfflineError(error: unknown): boolean {
+  if (!isRecord(error)) return false
+  const code = (error as { code?: unknown }).code
+  return code === 'unavailable' || code === 'deadline-exceeded'
+}
+
+function mapFirestoreError(error: unknown): ClinicError {
+  if (error instanceof ClinicError) return error
+  if (isOfflineError(error)) {
+    return new ClinicError(
+      'offline',
+      'Mất kết nối — thay đổi sẽ được đồng bộ khi có mạng lại.',
+    )
+  }
+  if (isPermissionDenied(error)) {
+    return new ClinicError(
+      'permission_denied',
+      'Bị từ chối quyền truy cập. Kiểm tra tài khoản staff rồi thử lại.',
+    )
+  }
+  return new ClinicError('unknown', 'Không thực hiện được. Vui lòng thử lại.')
+}
+
+function currentUser() {
+  const { auth } = getFirebaseClient()
+  const user = auth.currentUser
+  if (!user) {
+    throw new ClinicError(
+      'not_authenticated',
+      'Cần đăng nhập tài khoản staff để thao tác.',
+    )
+  }
+  return user
+}
+
+function browserIsOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false
+}
+
+function toWithId<T>(snapshot: {
+  id: string
+  data: () => unknown
+}): WithId<T> {
+  return { ...(snapshot.data() as T), id: snapshot.id }
+}
+
+/* ------------------------------------------------------------------ */
+/* Đọc / lưu khúc xạ                                                   */
+/* ------------------------------------------------------------------ */
+
+export async function getRefraction(
+  encounterId: string,
+): Promise<RefractionWithId | null> {
+  const { db } = getFirebaseClient()
+  const snapshot = await getDoc(doc(db, 'refractions', encounterId))
+  if (!snapshot.exists()) return null
+  return { ...(snapshot.data() as Refraction), id: snapshot.id }
+}
+
+/**
+ * Đơn kính gần nhất của bệnh nhân — query hẹp 1 document, không đọc toàn bảng.
+ * Dùng cho nút "Tải Old Rx từ lần khám gần nhất".
+ */
+export async function getOldRx(
+  patientId: string,
+): Promise<RefractionWithId | null> {
+  const { db } = getFirebaseClient()
+  try {
+    const snapshot = await getDocs(
+      query(
+        collection(db, 'refractions'),
+        where('patientId', '==', patientId),
+        orderBy('visitDate', 'desc'),
+        limit(1),
+      ),
+    )
+    const first = snapshot.docs[0]
+    return first ? { ...(first.data() as Refraction), id: first.id } : null
+  } catch (error) {
+    throw mapFirestoreError(error)
+  }
+}
+
+/** Lịch sử tóm tắt tối đa 20 lần có khúc xạ, trước lượt hiện tại. */
+export async function listRxHistory(
+  patientId: string,
+  beforeVisitDate: IsoDate,
+  max = MAX_HISTORY,
+): Promise<ShareTokenHistoryItem[]> {
+  const { db } = getFirebaseClient()
+  try {
+    const snapshot = await getDocs(
+      query(
+        collection(db, 'refractions'),
+        where('patientId', '==', patientId),
+        orderBy('visitDate', 'desc'),
+        limit(max + 1),
+      ),
+    )
+    return snapshot.docs
+      .map((item) => item.data() as Refraction)
+      .filter((item) => item.visitDate < beforeVisitDate)
+      .slice(0, max)
+      .map((item) => ({
+        visitDate: item.visitDate,
+        diagnoses: [],
+        finalRx: item.finalRx ?? null,
+      }))
+  } catch (error) {
+    throw mapFirestoreError(error)
+  }
+}
+
+export interface RefractionSaveInput {
+  patientId: string
+  visitDate: IsoDate
+  oldRx: OldRefraction
+  objective: ObjectiveRefraction | null
+  finalRx: FinalRefraction
+  lensType: LensType
+  lensTypeNote?: string
+  contactLensSpec?: ContactLensSpec | null
+  instructions: string
+}
+
+/**
+ * Ghi `refractions/{encounterId}` với optimistic locking mềm.
+ * `baseVersion = 0` khi chưa có document; lưu lần đầu tạo `version = 1`.
+ * Khi offline, bỏ qua kiểm tra version (không đọc được server) và để Firestore
+ * xếp hàng ghi — UI hiện "Đang offline — chờ đồng bộ".
+ */
+export async function saveRefraction(
+  encounterId: string,
+  data: RefractionSaveInput,
+  baseVersion: number,
+): Promise<RefractionWithId> {
+  const user = currentUser()
+  const { db } = getFirebaseClient()
+  const refractionRef = doc(db, 'refractions', encounterId)
+  const encounterRef = doc(db, 'encounters', encounterId)
+
+  let existing: Refraction | null = null
+  let skipVersionCheck = false
+  try {
+    const snapshot = await getDoc(refractionRef)
+    if (snapshot.exists()) existing = snapshot.data() as Refraction
+  } catch (error) {
+    if (!isOfflineError(error)) throw mapFirestoreError(error)
+    skipVersionCheck = true
+  }
+
+  const serverVersion = existing
+    ? typeof existing.version === 'number'
+      ? existing.version
+      : 1
+    : 0
+  if (!skipVersionCheck && serverVersion !== baseVersion) {
+    throw new ClinicError('version_conflict', VERSION_CONFLICT_MESSAGE)
+  }
+
+  const nextVersion = (skipVersionCheck ? baseVersion : serverVersion) + 1
+  const payload = {
+    encounterId,
+    patientId: data.patientId,
+    visitDate: data.visitDate,
+    version: nextVersion,
+    oldRx: data.oldRx,
+    objective: data.objective,
+    finalRx: data.finalRx,
+    lensType: data.lensType,
+    lensTypeNote: data.lensTypeNote?.trim() ?? '',
+    contactLensSpec: data.contactLensSpec ?? null,
+    instructions: data.instructions.trim(),
+    optometristUid: user.uid,
+    updatedAt: serverTimestamp(),
+    updatedBy: user.uid,
+  }
+
+  const write = existing
+    ? updateDoc(refractionRef, payload)
+    : setDoc(refractionRef, {
+        ...payload,
+        createdAt: serverTimestamp(),
+      })
+
+  if (browserIsOffline()) {
+    // Không chặn UI chờ server; Firestore tự đẩy lên khi có mạng lại.
+    write.catch((error) =>
+      console.warn('[refraction] Chờ đồng bộ khúc xạ', error),
+    )
+  } else {
+    try {
+      await write
+    } catch (error) {
+      throw mapFirestoreError(error)
+    }
+  }
+
+  // Cập nhật cờ hiển thị; không đụng version encounter để saveEncounter không lệch.
+  const flagWrite = updateDoc(encounterRef, {
+    hasRefraction: true,
+    updatedAt: serverTimestamp(),
+    updatedBy: user.uid,
+  })
+  if (browserIsOffline()) {
+    flagWrite.catch((error) =>
+      console.warn('[refraction] Chờ đồng bộ cờ hasRefraction', error),
+    )
+  } else {
+    try {
+      await flagWrite
+    } catch (error) {
+      // Khúc xạ đã lưu; lỗi cờ không được làm mất dữ liệu.
+      console.warn('[refraction] Không cập nhật được hasRefraction', error)
+    }
+  }
+
+  const now = new Date()
+  return {
+    ...(existing ?? {
+      encounterId,
+      patientId: data.patientId,
+      visitDate: data.visitDate,
+      createdAt: Timestamp.fromDate(now),
+    }),
+    ...payload,
+    version: nextVersion,
+    optometristUid: user.uid,
+    updatedAt: Timestamp.fromDate(now),
+    updatedBy: user.uid,
+    id: encounterId,
+  } as RefractionWithId
+}
+
+/* ------------------------------------------------------------------ */
+/* Share token + QR                                                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Sinh tokenId 192-bit bằng `crypto.getRandomValues`, mã hóa base64url.
+ * 24 byte → 32 ký tự, khớp Rules `^[A-Za-z0-9_-]{32,}$`.
+ */
+export function generateTokenId(bytes = TOKEN_BYTES): string {
+  const buffer = new Uint8Array(bytes)
+  crypto.getRandomValues(buffer)
+  let binary = ''
+  for (const byte of buffer) binary += String.fromCharCode(byte)
+  return btoa(binary)
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '')
+}
+
+export interface CreateShareTokenResult {
+  tokenId: string
+  expiresAt: Timestamp
+  /** true nếu cập nhật token đang hoạt động của lượt khám này. */
+  reused: boolean
+}
+
+function clampDays(daysValid: number): number {
+  if (!Number.isFinite(daysValid)) return DEFAULT_TOKEN_DAYS
+  return Math.min(MAX_TOKEN_DAYS, Math.max(1, Math.round(daysValid)))
+}
+
+/**
+ * Tạo mới hoặc cập nhật token đang hoạt động của lượt khám.
+ * `daysValid`: 30 mặc định, 90 khi in đơn kính (tối đa 90).
+ */
+export async function createShareToken(
+  encounterId: string,
+  patientId: string,
+  payload: ShareTokenPayload,
+  daysValid: number = DEFAULT_TOKEN_DAYS,
+): Promise<CreateShareTokenResult> {
+  const user = currentUser()
+  const { db } = getFirebaseClient()
+  const days = clampDays(daysValid)
+  const expiresAt = Timestamp.fromMillis(
+    Date.now() + days * 24 * 60 * 60 * 1000,
+  )
+
+  let existingId: string | null = null
+  try {
+    const snapshot = await getDocs(
+      query(
+        collection(db, 'share_tokens'),
+        where('encounterId', '==', encounterId),
+        where('revoked', '==', false),
+        limit(1),
+      ),
+    )
+    existingId = snapshot.docs[0]?.id ?? null
+  } catch (error) {
+    if (!isOfflineError(error)) throw mapFirestoreError(error)
+    // Offline: UI đã chặn tạo QR; nếu vẫn gọi thì tạo token mới khi có mạng.
+  }
+
+  if (existingId) {
+    try {
+      await updateDoc(doc(db, 'share_tokens', existingId), {
+        patientId,
+        encounterId,
+        expiresAt,
+        revoked: false,
+        payload,
+      })
+      return { tokenId: existingId, expiresAt, reused: true }
+    } catch (error) {
+      throw mapFirestoreError(error)
+    }
+  }
+
+  const tokenId = generateTokenId()
+  try {
+    await setDoc(doc(db, 'share_tokens', tokenId), {
+      patientId,
+      encounterId,
+      expiresAt,
+      revoked: false,
+      createdAt: serverTimestamp(),
+      createdBy: user.uid,
+      payload,
+    })
+  } catch (error) {
+    throw mapFirestoreError(error)
+  }
+  return { tokenId, expiresAt, reused: false }
+}
+
+/** Thu hồi token — link chết tức thì (Rules đọc `revoked == false`). */
+export async function revokeToken(tokenId: string): Promise<void> {
+  const { db } = getFirebaseClient()
+  try {
+    await updateDoc(doc(db, 'share_tokens', tokenId), { revoked: true })
+  } catch (error) {
+    throw mapFirestoreError(error)
+  }
+}
+
+/** Đọc token (staff xem danh sách link của lượt khám). */
+export async function getShareToken(
+  tokenId: string,
+): Promise<ShareTokenWithId | null> {
+  const { db } = getFirebaseClient()
+  try {
+    const snapshot = await getDoc(doc(db, 'share_tokens', tokenId))
+    if (!snapshot.exists()) return null
+    return toWithId<ShareToken>(snapshot)
+  } catch (error) {
+    throw mapFirestoreError(error)
+  }
+}
+
+/** Tiêu đề phòng khám trên giấy in — đọc `clinic_config/schedule.clinicInfo`. */
+export async function getClinicInfo(): Promise<ClinicInfo | null> {
+  const { db } = getFirebaseClient()
+  try {
+    const snapshot = await getDoc(doc(db, 'clinic_config', 'schedule'))
+    if (!snapshot.exists()) return null
+    const info = snapshot.data().clinicInfo as ClinicInfo | undefined
+    return info ?? null
+  } catch (error) {
+    if (isOfflineError(error)) return null
+    throw mapFirestoreError(error)
+  }
+}

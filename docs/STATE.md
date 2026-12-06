@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-06 07:42 UTC (clinic-001)
+Cập nhật: 2026-12-06 08:22 UTC (refraction-001)
 
 ## Đã xong
 
@@ -68,14 +68,42 @@ Cập nhật: 2026-12-06 07:42 UTC (clinic-001)
   - Test: 37 unit (22 book + 15 clinical) và 39 Rules (33 cũ + 6 clinic-001)
     pass trên Emulator bằng JRE Temurin 21 ở `/tmp/opencode` (cổng 18080 tạm).
 - README hướng dẫn local/emulator/build/deploy; `.env.example`; `.gitignore`.
+- **Module Khúc xạ + Kê đơn kính (refraction-001, 2026-12-06):**
+  - Validators `src/core/validators/refraction.ts`: SPH −20..+20, CYL −6..0,
+    bước 0.25; AXIS nguyên 0..180 (bắt buộc khi CYL ≠ 0); ADD 0..+4; PD
+    40..80; enum `lensType` đúng 8 giá trị; `lensFieldVisibility()` mã hóa
+    quy tắc ẩn/hiện ADD/PD/contact lens theo plan-neon-gap §1.3.
+  - Repository `src/core/repositories/refraction.ts`: `getOldRx(patientId)`
+    query 1 document mới nhất; `saveRefraction` ghi
+    `refractions/{encounterId}` với `version` +1 (optimistic locking mềm, lưu
+    offline được); `createShareToken` sinh tokenId 24 byte base64url (192 bit)
+    và tạo/cập nhật token hoạt động của lượt khám (mặc định 30, tối đa 90
+    ngày); `revokeToken` đặt `revoked: true`; `listRxHistory` tối đa 20 lần.
+  - `src/types/firestore.ts`: thêm `version`, `objective | null`,
+    `lensTypeNote`, `contactLensSpec` cho `Refraction`.
+  - UI `/clinic/:encounterId` có khối **Khúc xạ** 3 tầng Old Rx / Objective /
+    Final Rx (OD/OS SPH/CYL/AXIS, ADD, PD xa/gần, VA sau kính), chọn 8 loại
+    tròng, trường điều kiện, hướng dẫn; nút **Lưu khúc xạ** và **In đơn kính
+    (A4)**. Khi in hỏi 30/90 ngày, sinh QR SVG local bằng `qrcode` (thêm
+    dependency này; không gọi api.qrserver.com), URL chỉ
+    `https://<domain>/#/lookup?t=<tokenId>`. Offline ẩn QR, báo "Chưa có mạng
+    để kích hoạt QR" và vẫn in đơn giấy.
+  - `src/core/printEngine/index.ts`: `buildLookupUrl`, `renderQrSvg`,
+    `printGlassesRx` — khung in A4 client-side, tiêu đề từ `clinicInfo`, dòng
+    "Quét mã để xem bệnh án/đơn kính — Hiệu lực đến DD/MM/YYYY".
+  - Test: **55 unit** (37 cũ + 18 refraction) và **48 Rules** (39 cũ + 9 mới:
+    token anonymous còn hạn/hết hạn/thu hồi, cấm list, staff tạo/thu hồi,
+    lensType ngoài enum, axis 181, cấm xóa refraction) pass trên Emulator
+    (JRE Temurin 21 ở `/tmp/opencode`, cổng 18080 tạm).
 
 ## Chưa xong
 
 - Dell5468 không có Java hệ thống; Rules test chạy được bằng JRE Temurin 21
-  portable ở `/tmp/opencode` (39/39 pass sau clinic-001). Vẫn cần CI xác nhận
-  lại và nên cài Java cố định trên máy.
-- `printEngine`, repositories khúc xạ / tra cứu, và UI in A4 còn TODO.
-- Chưa có PWA, migration, config Firebase thật; luồng khúc xạ hoãn sang task sau.
+  portable ở `/tmp/opencode` (48/48 pass sau refraction-001). Vẫn cần CI xác
+  nhận lại và nên cài Java cố định trên máy.
+- Cổng tra cứu `/#/lookup?t=` vẫn là placeholder: task refraction-001 mới tạo
+  token + QR, chưa đọc payload/khôi phục bệnh án.
+- Print bệnh án + đơn thuốc (chỉ mới có đơn kính), PWA, migration còn TODO.
 - Project `pk-matcauvong-emr` đã tạo nhưng chưa có web app / Firestore DB /
   billing, nên chưa chạy staging/production.
 
@@ -85,8 +113,8 @@ Cập nhật: 2026-12-06 07:42 UTC (clinic-001)
    dell5468.
 2. Tạo web app + Firestore DB trên project `pk-matcauvong-emr`, điền
    `.env.local`, tạo 1 tài khoản staff, gán claim `staff: true`.
-3. Module khúc xạ (`refractions`) + in A4 client-side + QR token 30 ngày.
-4. Cổng tra cứu tối thiểu đọc `share_tokens` (đang placeholder).
+3. Cổng tra cứu tối thiểu đọc `share_tokens` + payload snapshot (QR đã có).
+4. In bệnh án/đơn thuốc A4 client-side (đơn kính đã xong).
 5. Migration 1 lần từ Sheets (giữ cả bản ghi test, ca Examining → in_progress).
 
 ## Ghi chú tài liệu
@@ -107,3 +135,10 @@ Cập nhật: 2026-12-06 07:42 UTC (clinic-001)
 - Ghi chú triển khai: Rules `prescriptions` chỉ cho role `owner|doctor`; nếu
   sau này thêm nhân viên tiếp đón thuần `staff` thì cần chốt role riêng trước
   khi mở quyền ghi đơn.
+- refraction-001: khi in lại đơn kính, repository **cập nhật token đang hoạt
+  động** của lượt khám (giữ nguyên tokenId) thay vì tạo token mới. Nếu muốn mỗi
+  lần in là một QR mới + thu hồi QR cũ thì cần chốt lại. `history` trong payload
+  hiện lấy từ `refractions` (diagnoses để rỗng) — cổng tra cứu task sau có thể
+  đổi sang đọc `encounters` nếu cần chẩn đoán.
+- `VITE_PUBLIC_ORIGIN` (tùy chọn) quyết định domain trong QR; mặc định
+  `https://pk.matcauvong.com`. Cần điền domain thật trước khi deploy.

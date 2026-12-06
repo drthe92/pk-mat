@@ -272,6 +272,15 @@ export interface ObjectiveRefraction {
   os: RefractionEye
 }
 
+export interface ContactLensSpec {
+  bcOd: number | null
+  bcOs: number | null
+  diaOd: number | null
+  diaOs: number | null
+  brand: string
+  wearSchedule: string
+}
+
 export interface FinalRefraction {
   od: RefractionEye
   os: RefractionEye
@@ -299,10 +308,17 @@ export interface Refraction {
   encounterId: string
   patientId: string
   visitDate: IsoDate
+  /** Optimistic locking mềm: khởi tạo 1, +1 mỗi lần lưu. */
+  version: number
   oldRx: OldRefraction
-  objective: ObjectiveRefraction
+  /** Cho phép lưu Final Rx khi chưa đo khúc xạ khách quan (§1.3). */
+  objective: ObjectiveRefraction | null
   finalRx: FinalRefraction
   lensType: LensType
+  /** Tên dòng tròng cụ thể (Myopia_Control/Other). */
+  lensTypeNote?: string
+  /** Chỉ dùng cho nhóm kính áp tròng / Ortho-K. */
+  contactLensSpec?: ContactLensSpec | null
   instructions: string
   optometristUid: string
   createdAt: Timestamp

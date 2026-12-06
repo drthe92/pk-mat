@@ -211,8 +211,41 @@ function prescriptionData(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function tokenData(overrides: Record<string, unknown> = {}) {
+function refractionData(overrides: Record<string, unknown> = {}) {
   return {
+    encounterId: 'encounter-rx',
+    patientId: 'patient-1',
+    visitDate: isoDate(0),
+    version: 1,
+    oldRx: {
+      od: { sph: -1, cyl: -0.5, axis: 90 },
+      os: { sph: -1, cyl: -0.5, axis: 90 },
+      addOd: null,
+      addOs: null,
+      pd: 62,
+    },
+    objective: null,
+    finalRx: {
+      od: { sph: -1, cyl: -0.5, axis: 90 },
+      os: { sph: -1, cyl: -0.5, axis: 90 },
+      addOd: null,
+      addOs: null,
+      pdFar: 62,
+      pdNear: null,
+      vaOd: '10/10',
+      vaOs: '10/10',
+    },
+    lensType: 'SV_Glasses',
+    instructions: '',
+    optometristUid: STAFF_UID,
+    createdAt: Timestamp.now(),
+    updatedAt: Timestamp.now(),
+    updatedBy: STAFF_UID,
+    ...overrides,
+  }
+}
+
+function tokenData(overrides: Record<string, unknown> = {}) {  return {
     patientId: 'patient-1',
     encounterId: 'encounter-1',
     expiresAt: Timestamp.fromMillis(Date.now() + 30 * DAY_MS),
@@ -938,6 +971,138 @@ describe('clinic-001: tiếp nhận + khám lâm sàng + đơn thuốc', () => {
 
     await assertFails(
       deleteDoc(doc(staffDb(), 'encounters', 'encounter-1')),
+    )
+  })
+})
+
+describe('refraction-001: khúc xạ + share token QR', () => {
+  it('anonymous get share token còn hạn = pass', async () => {
+    const token = 'e'.repeat(43)
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), 'share_tokens', token), tokenData())
+    })
+
+    await assertSucceeds(
+      getDoc(
+        doc(
+          testEnv.unauthenticatedContext().firestore(),
+          'share_tokens',
+          token,
+        ),
+      ),
+    )
+  })
+
+  it('anonymous get share token hết hạn = deny', async () => {
+    const token = 'f'.repeat(43)
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), 'share_tokens', token),
+        tokenData({
+          expiresAt: Timestamp.fromMillis(Date.now() - 1000),
+        }),
+      )
+    })
+
+    await assertFails(
+      getDoc(
+        doc(
+          testEnv.unauthenticatedContext().firestore(),
+          'share_tokens',
+          token,
+        ),
+      ),
+    )
+  })
+
+  it('anonymous get share token đã thu hồi = deny', async () => {
+    const token = 'g'.repeat(43)
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), 'share_tokens', token),
+        tokenData({ revoked: true }),
+      )
+    })
+
+    await assertFails(
+      getDoc(
+        doc(
+          testEnv.unauthenticatedContext().firestore(),
+          'share_tokens',
+          token,
+        ),
+      ),
+    )
+  })
+
+  it('anonymous list share_tokens = deny', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), 'share_tokens', 'h'.repeat(43)),
+        tokenData(),
+      )
+    })
+
+    await assertFails(getDocs(collection(anonDb(), 'share_tokens')))
+  })
+
+  it('staff tạo token 30/90 ngày = pass', async () => {
+    const token = 'i'.repeat(43)
+    await assertSucceeds(
+      setDoc(
+        doc(staffDb(), 'share_tokens', token),
+        tokenData({
+          expiresAt: Timestamp.fromMillis(Date.now() + 90 * DAY_MS),
+        }),
+      ),
+    )
+  })
+
+  it('staff thu hồi token = pass', async () => {
+    const token = 'j'.repeat(43)
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), 'share_tokens', token), tokenData())
+    })
+
+    await assertSucceeds(
+      updateDoc(doc(staffDb(), 'share_tokens', token), { revoked: true }),
+    )
+  })
+
+  it('refraction lensType ngoài enum = deny', async () => {
+    await assertFails(
+      setDoc(
+        doc(staffDb(), 'refractions', 'encounter-rx'),
+        refractionData({ lensType: 'Not_A_Lens' }),
+      ),
+    )
+  })
+
+  it('refraction axis 181 = deny', async () => {
+    const data = refractionData()
+    const bad = {
+      ...data,
+      finalRx: {
+        ...(data.finalRx as Record<string, unknown>),
+        od: { sph: -1, cyl: -0.5, axis: 181 },
+      },
+    }
+
+    await assertFails(
+      setDoc(doc(staffDb(), 'refractions', 'encounter-rx'), bad),
+    )
+  })
+
+  it('staff xóa refraction = deny', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), 'refractions', 'encounter-rx'),
+        refractionData(),
+      )
+    })
+
+    await assertFails(
+      deleteDoc(doc(staffDb(), 'refractions', 'encounter-rx')),
     )
   })
 })

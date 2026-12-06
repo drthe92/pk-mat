@@ -4,38 +4,59 @@ import {
   ClinicError,
   createEncounter,
   createPatient,
+  createShareToken,
   findPatientsByPhone,
+  getClinicInfo,
   getEncounter,
+  getOldRx,
   getPatient,
   getPrescription,
+  getRefraction,
   listMedicines,
+  listRxHistory,
   saveEncounter,
   savePrescription,
+  saveRefraction,
   type EncounterPatch,
   type EncounterWithId,
   type MedicineWithId,
   type PatientWithId,
+  type RefractionSaveInput,
 } from '../core/repositories'
 import {
   ageInMonths,
   isGuardianRequired,
+  LENS_TYPES,
+  LENS_TYPE_LABELS,
+  lensFieldVisibility,
   normalizePhone,
   normalizeSearchName,
   validateEncounterVitals,
   validatePatientDraft,
+  validateRefraction,
   type PatientDraft,
   type PatientDraftErrors,
+  type RefractionValidationInput,
 } from '../core/validators'
+import { printGlassesRx } from '../core/printEngine'
 import type {
+  ContactLensSpec,
   Diagnosis,
   EncounterExam,
   EncounterStatus,
   Eye,
   EyeFindings,
+  FinalRefraction,
   Gender,
   Guardian,
   IntraocularPressure,
+  LensType,
+  ObjectiveRefraction,
+  OldRefraction,
   PrescriptionItem,
+  Refraction,
+  RefractionEye,
+  ShareTokenPayload,
   VisualAcuity,
 } from '../types/firestore'
 
@@ -84,6 +105,314 @@ function emptyFindings(): EyeFindings {
 
 function emptyVa(): VisualAcuity {
   return { ucOd: '', ucOs: '', ccOd: '', ccOs: '', phOd: '', phOs: '' }
+}
+
+/* ------------------------------------------------------------------ */
+/* Khúc xạ — form 3 tầng (Old / Objective / Final)                     */
+/* ------------------------------------------------------------------ */
+
+interface EyeForm {
+  sph: string
+  cyl: string
+  axis: string
+}
+
+interface RefractionForm {
+  oldOd: EyeForm
+  oldOs: EyeForm
+  oldAddOd: string
+  oldAddOs: string
+  oldPd: string
+  objMethod: ObjectiveRefraction['method'] | ''
+  objOd: EyeForm
+  objOs: EyeForm
+  finalOd: EyeForm
+  finalOs: EyeForm
+  finalAddOd: string
+  finalAddOs: string
+  finalPdFar: string
+  finalPdNear: string
+  finalVaOd: string
+  finalVaOs: string
+  lensType: LensType
+  lensTypeNote: string
+  instructions: string
+  contactBcOd: string
+  contactBcOs: string
+  contactDiaOd: string
+  contactDiaOs: string
+  contactBrand: string
+  contactWear: string
+}
+
+function emptyEyeForm(): EyeForm {
+  return { sph: '', cyl: '', axis: '' }
+}
+
+function emptyRefractionForm(): RefractionForm {
+  return {
+    oldOd: emptyEyeForm(),
+    oldOs: emptyEyeForm(),
+    oldAddOd: '',
+    oldAddOs: '',
+    oldPd: '',
+    objMethod: '',
+    objOd: emptyEyeForm(),
+    objOs: emptyEyeForm(),
+    finalOd: emptyEyeForm(),
+    finalOs: emptyEyeForm(),
+    finalAddOd: '',
+    finalAddOs: '',
+    finalPdFar: '',
+    finalPdNear: '',
+    finalVaOd: '',
+    finalVaOs: '',
+    lensType: 'SV_Glasses',
+    lensTypeNote: '',
+    instructions: '',
+    contactBcOd: '',
+    contactBcOs: '',
+    contactDiaOd: '',
+    contactDiaOs: '',
+    contactBrand: '',
+    contactWear: '',
+  }
+}
+
+function numberToInput(value: number | null | undefined): string {
+  return value === null || value === undefined ? '' : String(value)
+}
+
+function parseNumberInput(value: string): number | null {
+  const raw = value.trim().replace(',', '.')
+  if (raw === '') return null
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+function eyeToForm(eye: RefractionEye | null | undefined): EyeForm {
+  return {
+    sph: numberToInput(eye?.sph),
+    cyl: numberToInput(eye?.cyl),
+    axis: numberToInput(eye?.axis),
+  }
+}
+
+function formToEye(eye: EyeForm): RefractionEye {
+  return {
+    sph: parseNumberInput(eye.sph),
+    cyl: parseNumberInput(eye.cyl),
+    axis: parseNumberInput(eye.axis),
+  }
+}
+
+function refractionFormFromRecord(rx: Refraction): RefractionForm {
+  const base = emptyRefractionForm()
+  return {
+    ...base,
+    oldOd: eyeToForm(rx.oldRx?.od),
+    oldOs: eyeToForm(rx.oldRx?.os),
+    oldAddOd: numberToInput(rx.oldRx?.addOd),
+    oldAddOs: numberToInput(rx.oldRx?.addOs),
+    oldPd: numberToInput(rx.oldRx?.pd),
+    objMethod: rx.objective?.method ?? '',
+    objOd: eyeToForm(rx.objective?.od),
+    objOs: eyeToForm(rx.objective?.os),
+    finalOd: eyeToForm(rx.finalRx?.od),
+    finalOs: eyeToForm(rx.finalRx?.os),
+    finalAddOd: numberToInput(rx.finalRx?.addOd),
+    finalAddOs: numberToInput(rx.finalRx?.addOs),
+    finalPdFar: numberToInput(rx.finalRx?.pdFar),
+    finalPdNear: numberToInput(rx.finalRx?.pdNear),
+    finalVaOd: rx.finalRx?.vaOd ?? '',
+    finalVaOs: rx.finalRx?.vaOs ?? '',
+    lensType: rx.lensType ?? 'SV_Glasses',
+    lensTypeNote: rx.lensTypeNote ?? '',
+    instructions: rx.instructions ?? '',
+    contactBcOd: numberToInput(rx.contactLensSpec?.bcOd),
+    contactBcOs: numberToInput(rx.contactLensSpec?.bcOs),
+    contactDiaOd: numberToInput(rx.contactLensSpec?.diaOd),
+    contactDiaOs: numberToInput(rx.contactLensSpec?.diaOs),
+    contactBrand: rx.contactLensSpec?.brand ?? '',
+    contactWear: rx.contactLensSpec?.wearSchedule ?? '',
+  }
+}
+
+function formFromOldFinalRx(finalRx: FinalRefraction, old: RefractionForm) {
+  return {
+    ...old,
+    oldOd: eyeToForm(finalRx.od),
+    oldOs: eyeToForm(finalRx.os),
+    oldAddOd: numberToInput(finalRx.addOd),
+    oldAddOs: numberToInput(finalRx.addOs),
+    oldPd: numberToInput(finalRx.pdFar),
+  }
+}
+
+function objectiveFromForm(form: RefractionForm): ObjectiveRefraction | null {
+  const od = formToEye(form.objOd)
+  const os = formToEye(form.objOs)
+  const hasData =
+    od.sph !== null ||
+    od.cyl !== null ||
+    od.axis !== null ||
+    os.sph !== null ||
+    os.cyl !== null ||
+    os.axis !== null
+  if (!hasData && form.objMethod === '') return null
+  return {
+    method: form.objMethod === '' ? 'other' : form.objMethod,
+    od,
+    os,
+  }
+}
+
+function contactLensFromForm(form: RefractionForm): ContactLensSpec | null {
+  const spec: ContactLensSpec = {
+    bcOd: parseNumberInput(form.contactBcOd),
+    bcOs: parseNumberInput(form.contactBcOs),
+    diaOd: parseNumberInput(form.contactDiaOd),
+    diaOs: parseNumberInput(form.contactDiaOs),
+    brand: form.contactBrand.trim(),
+    wearSchedule: form.contactWear.trim(),
+  }
+  const hasData =
+    spec.bcOd !== null ||
+    spec.bcOs !== null ||
+    spec.diaOd !== null ||
+    spec.diaOs !== null ||
+    spec.brand !== '' ||
+    spec.wearSchedule !== ''
+  return hasData ? spec : null
+}
+
+function refractionSaveInputFromForm(
+  form: RefractionForm,
+  patientId: string,
+  visitDate: string,
+): RefractionSaveInput {
+  const oldRx: OldRefraction = {
+    od: formToEye(form.oldOd),
+    os: formToEye(form.oldOs),
+    addOd: parseNumberInput(form.oldAddOd),
+    addOs: parseNumberInput(form.oldAddOs),
+    pd: parseNumberInput(form.oldPd),
+  }
+  const finalRx: FinalRefraction = {
+    od: formToEye(form.finalOd),
+    os: formToEye(form.finalOs),
+    addOd: parseNumberInput(form.finalAddOd),
+    addOs: parseNumberInput(form.finalAddOs),
+    pdFar: parseNumberInput(form.finalPdFar),
+    pdNear: parseNumberInput(form.finalPdNear),
+    vaOd: form.finalVaOd.trim(),
+    vaOs: form.finalVaOs.trim(),
+  }
+  return {
+    patientId,
+    visitDate,
+    oldRx,
+    objective: objectiveFromForm(form),
+    finalRx,
+    lensType: form.lensType,
+    lensTypeNote: form.lensTypeNote.trim(),
+    contactLensSpec: contactLensFromForm(form),
+    instructions: form.instructions,
+  }
+}
+
+function refractionValidationInputFromForm(
+  form: RefractionForm,
+  input: RefractionSaveInput,
+): RefractionValidationInput {
+  return {
+    oldRx: {
+      od: input.oldRx.od,
+      os: input.oldRx.os,
+      addOd: input.oldRx.addOd,
+      addOs: input.oldRx.addOs,
+      pd: input.oldRx.pd,
+    },
+    objective: input.objective
+      ? { od: input.objective.od, os: input.objective.os, method: input.objective.method }
+      : null,
+    finalRx: {
+      od: input.finalRx.od,
+      os: input.finalRx.os,
+      addOd: input.finalRx.addOd,
+      addOs: input.finalRx.addOs,
+      pdFar: input.finalRx.pdFar,
+      pdNear: input.finalRx.pdNear,
+      vaOd: input.finalRx.vaOd,
+      vaOs: input.finalRx.vaOs,
+    },
+    lensType: form.lensType,
+    instructions: form.instructions,
+  }
+}
+
+interface EyeInputsProps {
+  od: EyeForm
+  os: EyeForm
+  onChange: (eye: 'od' | 'os', field: keyof EyeForm, value: string) => void
+}
+
+function EyeInputs({ od, os, onChange }: EyeInputsProps) {
+  const rows: Array<{ eye: 'od' | 'os'; label: string; value: EyeForm }> = [
+    { eye: 'od', label: 'OD (phải)', value: od },
+    { eye: 'os', label: 'OS (trái)', value: os },
+  ]
+  return (
+    <div className="space-y-2">
+      {rows.map((row) => (
+        <div
+          key={row.eye}
+          className="grid grid-cols-[4.5rem_1fr_1fr_1fr] items-center gap-2"
+        >
+          <span className="text-xs font-medium text-slate-600">{row.label}</span>
+          <input
+            aria-label={`SPH ${row.label}`}
+            type="number"
+            step="0.25"
+            min={-20}
+            max={20}
+            placeholder="SPH"
+            value={row.value.sph}
+            onChange={(event) =>
+              onChange(row.eye, 'sph', event.target.value)
+            }
+            className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+          />
+          <input
+            aria-label={`CYL ${row.label}`}
+            type="number"
+            step="0.25"
+            min={-6}
+            max={0}
+            placeholder="CYL"
+            value={row.value.cyl}
+            onChange={(event) =>
+              onChange(row.eye, 'cyl', event.target.value)
+            }
+            className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+          />
+          <input
+            aria-label={`AXIS ${row.label}`}
+            type="number"
+            step="1"
+            min={0}
+            max={180}
+            placeholder="AXIS"
+            value={row.value.axis}
+            onChange={(event) =>
+              onChange(row.eye, 'axis', event.target.value)
+            }
+            className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+          />
+        </div>
+      ))}
+    </div>
+  )
 }
 
 function errorMessage(error: unknown, fallback: string): string {
@@ -675,6 +1004,21 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   const [rxError, setRxError] = useState<string | null>(null)
   const [rxSavedAt, setRxSavedAt] = useState<string | null>(null)
 
+  const [refraction, setRefraction] = useState<RefractionForm>(() =>
+    emptyRefractionForm(),
+  )
+  const [refractionVersion, setRefractionVersion] = useState(0)
+  const [refractionSaving, setRefractionSaving] = useState(false)
+  const [refractionError, setRefractionError] = useState<string | null>(null)
+  const [refractionSavedAt, setRefractionSavedAt] = useState<string | null>(
+    null,
+  )
+  const [refractionConflict, setRefractionConflict] = useState(false)
+  const [refractionMessage, setRefractionMessage] = useState<string | null>(
+    null,
+  )
+  const [printingRx, setPrintingRx] = useState(false)
+
   useEffect(() => {
     function goOnline() {
       setOnline(true)
@@ -705,6 +1049,24 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         setStatus(found.status)
         const foundPatient = await getPatient(found.patientId)
         if (!cancelled) setPatient(foundPatient)
+
+        const [savedRx, latestRx] = await Promise.all([
+          getRefraction(encounterId).catch(() => null),
+          getOldRx(found.patientId).catch(() => null),
+        ])
+        if (!cancelled) {
+          if (savedRx) {
+            setRefraction(refractionFormFromRecord(savedRx))
+            setRefractionVersion(savedRx.version ?? 1)
+          } else {
+            setRefractionVersion(0)
+            if (latestRx?.finalRx) {
+              setRefraction((current) =>
+                formFromOldFinalRx(latestRx.finalRx, current),
+              )
+            }
+          }
+        }
       })
       .catch((error) => {
         if (!cancelled) {
@@ -986,6 +1348,230 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     }
   }
 
+  function updateRefraction<K extends keyof RefractionForm>(
+    key: K,
+    value: RefractionForm[K],
+  ) {
+    setRefraction((current) => ({ ...current, [key]: value }))
+  }
+
+  function updateRefractionEye(
+    eye: 'oldOd' | 'oldOs' | 'objOd' | 'objOs' | 'finalOd' | 'finalOs',
+    field: keyof EyeForm,
+    value: string,
+  ) {
+    setRefraction((current) => ({
+      ...current,
+      [eye]: { ...current[eye], [field]: value },
+    }))
+  }
+
+  async function handleLoadOldRx() {
+    if (!encounter) return
+    setRefractionMessage(null)
+    try {
+      const latest = await getOldRx(encounter.patientId)
+      if (!latest?.finalRx) {
+        setRefractionMessage('Chưa có đơn kính cũ để tải.')
+        return
+      }
+      setRefraction((current) => formFromOldFinalRx(latest.finalRx, current))
+      setRefractionMessage(
+        `Đã tải Old Rx từ lần khám ${latest.visitDate}.`,
+      )
+    } catch (error) {
+      setRefractionError(errorMessage(error, 'Không tải được Old Rx.'))
+    }
+  }
+
+  function validateAndBuildRx(): RefractionSaveInput | null {
+    if (!encounter) return null
+    const input = refractionSaveInputFromForm(
+      refraction,
+      encounter.patientId,
+      encounter.visitDate,
+    )
+    const errors = validateRefraction(
+      refractionValidationInputFromForm(refraction, input),
+    )
+    const first = Object.values(errors)[0]
+    if (first) {
+      setRefractionError(first)
+      return null
+    }
+    return input
+  }
+
+  async function persistRefraction(): Promise<RefractionSaveInput | null> {
+    if (!encounter) return null
+    const input = validateAndBuildRx()
+    if (!input) return null
+    setRefractionSaving(true)
+    setRefractionError(null)
+    setRefractionConflict(false)
+    try {
+      const saved = await saveRefraction(
+        encounter.id,
+        input,
+        refractionVersion,
+      )
+      setRefractionVersion(saved.version)
+      setRefractionSavedAt(
+        online
+          ? `Đã lưu khúc xạ lúc ${formatClockTime(new Date())}`
+          : 'Đang offline — chờ đồng bộ',
+      )
+      return input
+    } catch (error) {
+      if (error instanceof ClinicError && error.code === 'version_conflict') {
+        setRefractionConflict(true)
+      }
+      setRefractionError(errorMessage(error, 'Không lưu được khúc xạ.'))
+      return null
+    } finally {
+      setRefractionSaving(false)
+    }
+  }
+
+  async function handleSaveRefraction() {
+    await persistRefraction()
+  }
+
+  async function reloadRefraction() {
+    try {
+      const saved = await getRefraction(encounterId)
+      if (saved) {
+        setRefraction(refractionFormFromRecord(saved))
+        setRefractionVersion(saved.version ?? 1)
+      } else {
+        setRefraction(emptyRefractionForm())
+        setRefractionVersion(0)
+      }
+      setRefractionConflict(false)
+      setRefractionError(null)
+    } catch (error) {
+      setRefractionError(errorMessage(error, 'Không tải lại được khúc xạ.'))
+    }
+  }
+
+  function buildSharePayload(input: RefractionSaveInput): ShareTokenPayload | null {
+    if (!encounter) return null
+    const snapshot = encounter.patientSnapshot
+    const prescriptionItems: PrescriptionItem[] = rxRows
+      .filter((row) => row.name.trim() !== '')
+      .map((row) => ({
+        medicineId: '',
+        name: row.name.trim(),
+        activeIngredient: row.activeIngredient.trim(),
+        eye: row.eye,
+        dosage: row.dosage.trim(),
+        frequency: row.frequency.trim(),
+        durationDays: Number(row.durationDays) || 0,
+        quantity: Number(row.quantity) || 0,
+        unit: row.unit.trim(),
+        instruction: row.instruction.trim(),
+      }))
+    return {
+      patient: {
+        patientCode: snapshot.patientCode,
+        fullName: snapshot.fullName,
+        dob: snapshot.dob,
+        gender: snapshot.gender,
+      },
+      encounter: {
+        encounterCode: encounter.encounterCode,
+        visitDate: encounter.visitDate,
+        chiefComplaint: form?.chiefComplaint ?? encounter.chiefComplaint,
+        diagnoses: (form?.diagnoses ?? encounter.diagnoses).filter(
+          (item) => item.name.trim() !== '',
+        ),
+        finalRx: input.finalRx,
+        prescriptionItems,
+        doctorNote: form?.doctorNote ?? encounter.doctorNote,
+      },
+      history: [],
+    }
+  }
+
+  async function handlePrintRx() {
+    if (!encounter) return
+    setRefractionError(null)
+    setRefractionMessage(null)
+    const input = await persistRefraction()
+    if (!input) return
+
+    let days = 30
+    if (typeof window !== 'undefined') {
+      const answer = window.prompt(
+        'Hiệu lực mã QR: chọn 30 hoặc 90 ngày',
+        '30',
+      )
+      if (answer === null) return
+      const parsed = Number(answer.trim())
+      if (parsed !== 30 && parsed !== 90) {
+        setRefractionError('Hiệu lực QR chỉ chọn 30 hoặc 90 ngày.')
+        return
+      }
+      days = parsed
+    }
+
+    setPrintingRx(true)
+    try {
+      let tokenId: string | null = null
+      let expiresAt: Date | null = null
+      if (online) {
+        const payload = buildSharePayload(input)
+        if (!payload) return
+        const history = await listRxHistory(
+          encounter.patientId,
+          encounter.visitDate,
+          20,
+        ).catch(() => [])
+        const token = await createShareToken(
+          encounter.id,
+          encounter.patientId,
+          { ...payload, history },
+          days,
+        )
+        tokenId = token.tokenId
+        expiresAt = token.expiresAt.toDate()
+        setRefractionMessage(
+          `Đã tạo mã QR hiệu lực đến ${expiresAt.toLocaleDateString('vi-VN')}.`,
+        )
+      } else {
+        setRefractionMessage(
+          'Chưa có mạng để kích hoạt QR — vẫn in đơn giấy bình thường.',
+        )
+      }
+
+      const clinicInfo = await getClinicInfo().catch(() => null)
+      const snapshot = encounter.patientSnapshot
+      const opened = await printGlassesRx({
+        clinicInfo,
+        patientName: snapshot.fullName,
+        patientCode: snapshot.patientCode,
+        dob: snapshot.dob,
+        phone: snapshot.phone,
+        visitDate: encounter.visitDate,
+        finalRx: input.finalRx,
+        lensType: input.lensType,
+        instructions: input.instructions,
+        tokenId,
+        expiresAt,
+        offline: !online,
+      })
+      if (!opened) {
+        setRefractionError(
+          'Trình duyệt chặn cửa sổ in. Cho phép popup rồi thử lại.',
+        )
+      }
+    } catch (error) {
+      setRefractionError(errorMessage(error, 'Không in được đơn kính.'))
+    } finally {
+      setPrintingRx(false)
+    }
+  }
+
   async function handleSavePrescription() {
     setRxError(null)
     const items: PrescriptionItem[] = []
@@ -1084,6 +1670,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   const guardian = patient?.guardian ?? null
   const guardianMissing =
     isGuardianRequired(snapshot.dob) && guardian === null
+  const rxVisibility = lensFieldVisibility(refraction.lensType)
 
   return (
     <section className="space-y-5">
@@ -1538,6 +2125,419 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
             className="rounded-xl border border-red-200 bg-white px-4 py-2 text-sm font-medium text-red-700 transition hover:bg-red-50 disabled:opacity-50"
           >
             Hủy lượt khám
+          </button>
+        </div>
+      </div>
+
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Khúc xạ
+            </h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Old Rx → Objective → Final Rx. Lưu vào document riêng nên KTV
+              khúc xạ và bác sĩ không đè nhau. Offline vẫn lưu được, chờ đồng bộ.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleLoadOldRx()}
+            className="rounded-lg border border-teal-300 bg-white px-3 py-1.5 text-xs font-medium text-teal-800 transition hover:bg-teal-50"
+          >
+            Tải Old Rx từ lần gần nhất
+          </button>
+        </div>
+
+        {refractionConflict && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+            <span>Khúc xạ vừa được sửa ở nơi khác, tải bản mới.</span>
+            <button
+              type="button"
+              onClick={() => void reloadRefraction()}
+              className="rounded-lg border border-amber-400 bg-white px-3 py-1 font-medium"
+            >
+              Tải bản mới
+            </button>
+          </div>
+        )}
+
+        <div className="mt-4 space-y-5">
+          <section className="rounded-xl bg-slate-50 p-3">
+            <p className="text-sm font-semibold text-slate-800">
+              1. Old Rx (kính cũ)
+            </p>
+            <div className="mt-2">
+              <EyeInputs
+                od={refraction.oldOd}
+                os={refraction.oldOs}
+                onChange={(eye, field, value) =>
+                  updateRefractionEye(
+                    eye === 'od' ? 'oldOd' : 'oldOs',
+                    field,
+                    value,
+                  )
+                }
+              />
+              <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                <label className="text-xs text-slate-600">
+                  ADD OD
+                  <input
+                    type="number"
+                    step="0.25"
+                    min={0}
+                    max={4}
+                    value={refraction.oldAddOd}
+                    onChange={(event) =>
+                      updateRefraction('oldAddOd', event.target.value)
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                  />
+                </label>
+                <label className="text-xs text-slate-600">
+                  ADD OS
+                  <input
+                    type="number"
+                    step="0.25"
+                    min={0}
+                    max={4}
+                    value={refraction.oldAddOs}
+                    onChange={(event) =>
+                      updateRefraction('oldAddOs', event.target.value)
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                  />
+                </label>
+                <label className="text-xs text-slate-600">
+                  PD (mm)
+                  <input
+                    type="number"
+                    step="0.5"
+                    min={40}
+                    max={80}
+                    value={refraction.oldPd}
+                    onChange={(event) =>
+                      updateRefraction('oldPd', event.target.value)
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                  />
+                </label>
+              </div>
+            </div>
+          </section>
+
+          <section className="rounded-xl bg-slate-50 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm font-semibold text-slate-800">
+                2. Objective (khúc xạ khách quan)
+              </p>
+              <select
+                aria-label="Phương pháp đo khách quan"
+                value={refraction.objMethod}
+                onChange={(event) =>
+                  updateRefraction(
+                    'objMethod',
+                    event.target.value as ObjectiveRefraction['method'] | '',
+                  )
+                }
+                className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+              >
+                <option value="">— Chưa đo —</option>
+                <option value="autorefractor">AutoRef</option>
+                <option value="retinoscopy">Retinoscopy</option>
+                <option value="other">Khác</option>
+              </select>
+            </div>
+            <div className="mt-2">
+              <EyeInputs
+                od={refraction.objOd}
+                os={refraction.objOs}
+                onChange={(eye, field, value) =>
+                  updateRefractionEye(
+                    eye === 'od' ? 'objOd' : 'objOs',
+                    field,
+                    value,
+                  )
+                }
+              />
+            </div>
+          </section>
+
+          <section className="rounded-xl border border-teal-200 bg-teal-50/40 p-3">
+            <p className="text-sm font-semibold text-slate-800">
+              3. Final Rx (đơn kính cuối)
+            </p>
+            <div className="mt-2 grid gap-2 sm:grid-cols-2">
+              <label className="text-xs text-slate-600">
+                Loại tròng
+                <select
+                  aria-label="Loại tròng"
+                  value={refraction.lensType}
+                  onChange={(event) =>
+                    updateRefraction(
+                      'lensType',
+                      event.target.value as LensType,
+                    )
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                >
+                  {LENS_TYPES.map((value) => (
+                    <option key={value} value={value}>
+                      {LENS_TYPE_LABELS[value]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="text-xs text-slate-600">
+                Tên dòng tròng (nếu có)
+                <input
+                  value={refraction.lensTypeNote}
+                  maxLength={120}
+                  onChange={(event) =>
+                    updateRefraction('lensTypeNote', event.target.value)
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                />
+              </label>
+            </div>
+
+            <div className="mt-2">
+              <EyeInputs
+                od={refraction.finalOd}
+                os={refraction.finalOs}
+                onChange={(eye, field, value) =>
+                  updateRefractionEye(
+                    eye === 'od' ? 'finalOd' : 'finalOs',
+                    field,
+                    value,
+                  )
+                }
+              />
+            </div>
+
+            <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {rxVisibility.add !== 'hidden' && (
+                <>
+                  <label className="text-xs text-slate-600">
+                    ADD OD
+                    {rxVisibility.add === 'required' && (
+                      <span className="text-red-600"> *</span>
+                    )}
+                    <input
+                      type="number"
+                      step="0.25"
+                      min={0}
+                      max={4}
+                      value={refraction.finalAddOd}
+                      onChange={(event) =>
+                        updateRefraction('finalAddOd', event.target.value)
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                    />
+                  </label>
+                  <label className="text-xs text-slate-600">
+                    ADD OS
+                    {rxVisibility.add === 'required' && (
+                      <span className="text-red-600"> *</span>
+                    )}
+                    <input
+                      type="number"
+                      step="0.25"
+                      min={0}
+                      max={4}
+                      value={refraction.finalAddOs}
+                      onChange={(event) =>
+                        updateRefraction('finalAddOs', event.target.value)
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                    />
+                  </label>
+                </>
+              )}
+              {rxVisibility.pd !== 'hidden' && (
+                <label className="text-xs text-slate-600">
+                  PD xa (mm)
+                  <input
+                    type="number"
+                    step="0.5"
+                    min={40}
+                    max={80}
+                    value={refraction.finalPdFar}
+                    onChange={(event) =>
+                      updateRefraction('finalPdFar', event.target.value)
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                  />
+                </label>
+              )}
+              {rxVisibility.pd === 'both' && (
+                <label className="text-xs text-slate-600">
+                  PD gần (mm)
+                  <input
+                    type="number"
+                    step="0.5"
+                    min={40}
+                    max={80}
+                    value={refraction.finalPdNear}
+                    onChange={(event) =>
+                      updateRefraction('finalPdNear', event.target.value)
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                  />
+                </label>
+              )}
+              <label className="text-xs text-slate-600">
+                VA sau kính OD
+                <input
+                  value={refraction.finalVaOd}
+                  maxLength={20}
+                  onChange={(event) =>
+                    updateRefraction('finalVaOd', event.target.value)
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                />
+              </label>
+              <label className="text-xs text-slate-600">
+                VA sau kính OS
+                <input
+                  value={refraction.finalVaOs}
+                  maxLength={20}
+                  onChange={(event) =>
+                    updateRefraction('finalVaOs', event.target.value)
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                />
+              </label>
+            </div>
+
+            {rxVisibility.contactLens && (
+              <div className="mt-2 grid grid-cols-2 gap-2 rounded-lg border border-teal-200 bg-white p-2 sm:grid-cols-3">
+                <label className="text-xs text-slate-600">
+                  BC OD (mm)
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={refraction.contactBcOd}
+                    onChange={(event) =>
+                      updateRefraction('contactBcOd', event.target.value)
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                  />
+                </label>
+                <label className="text-xs text-slate-600">
+                  BC OS (mm)
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={refraction.contactBcOs}
+                    onChange={(event) =>
+                      updateRefraction('contactBcOs', event.target.value)
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                  />
+                </label>
+                <label className="text-xs text-slate-600">
+                  Hãng
+                  <input
+                    value={refraction.contactBrand}
+                    maxLength={80}
+                    onChange={(event) =>
+                      updateRefraction('contactBrand', event.target.value)
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                  />
+                </label>
+                <label className="text-xs text-slate-600">
+                  DIA OD (mm)
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={refraction.contactDiaOd}
+                    onChange={(event) =>
+                      updateRefraction('contactDiaOd', event.target.value)
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                  />
+                </label>
+                <label className="text-xs text-slate-600">
+                  DIA OS (mm)
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={refraction.contactDiaOs}
+                    onChange={(event) =>
+                      updateRefraction('contactDiaOs', event.target.value)
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                  />
+                </label>
+                <label className="text-xs text-slate-600">
+                  Lịch đeo
+                  <input
+                    value={refraction.contactWear}
+                    maxLength={120}
+                    onChange={(event) =>
+                      updateRefraction('contactWear', event.target.value)
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                  />
+                </label>
+              </div>
+            )}
+
+            <label className="mt-2 block text-xs text-slate-600">
+              Hướng dẫn sử dụng kính
+              <textarea
+                value={refraction.instructions}
+                rows={2}
+                maxLength={500}
+                onChange={(event) =>
+                  updateRefraction('instructions', event.target.value)
+                }
+                className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+              />
+            </label>
+          </section>
+        </div>
+
+        {refractionError && (
+          <p
+            role="alert"
+            className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700"
+          >
+            {refractionError}
+          </p>
+        )}
+        {refractionMessage && (
+          <p className="mt-3 rounded-lg bg-teal-50 px-3 py-2 text-sm text-teal-800">
+            {refractionMessage}
+          </p>
+        )}
+
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {!online && (
+            <span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800">
+              Đang offline — chờ đồng bộ
+            </span>
+          )}
+          {refractionSavedAt && (
+            <span className="text-xs text-slate-500">{refractionSavedAt}</span>
+          )}
+          <button
+            type="button"
+            onClick={() => void handleSaveRefraction()}
+            disabled={refractionSaving || printingRx}
+            className="rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:bg-slate-300"
+          >
+            {refractionSaving ? 'Đang lưu…' : 'Lưu khúc xạ'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handlePrintRx()}
+            disabled={refractionSaving || printingRx}
+            className="rounded-xl border border-teal-300 bg-white px-4 py-2 text-sm font-semibold text-teal-800 transition hover:bg-teal-50 disabled:opacity-50"
+          >
+            {printingRx ? 'Đang in…' : 'In đơn kính (A4)'}
           </button>
         </div>
       </div>

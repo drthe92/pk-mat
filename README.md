@@ -4,9 +4,10 @@ Hồ sơ điện tử phòng khám mắt, static SPA: **Vite + TypeScript + Reac
 **Firebase Auth/Firestore (Spark, 0 Cloud Function)**, Tailwind đóng gói lúc build.
 Một bản build chạy được cả GitHub Pages và dell5468 nhờ `base: './'` + HashRouter.
 
-> Repo có app shell, types, Firestore Rules, test Rules, **module Đặt lịch** và
-> **module Tiếp nhận + Khám lâm sàng + Đơn thuốc**. Khúc xạ, in ấn, tra cứu và
-> migration còn là placeholder. Xem mục "Chưa có".
+> Repo có app shell, types, Firestore Rules, test Rules, **module Đặt lịch**,
+> **module Tiếp nhận + Khám lâm sàng + Đơn thuốc** và **module Khúc xạ + Kèm
+> đơn kính + QR**. Cổng tra cứu, in bệnh án/đơn thuốc và migration còn là
+> placeholder. Xem mục "Chưa có".
 
 ## Yêu cầu
 
@@ -57,10 +58,9 @@ npm run preview      # xem bản build
 Chạy riêng test Rules khi emulator đã bật: `npm run test:rules:run`.
 Unit test ở `test/unit/*.test.ts`; Rules test ở `test/rules/*.test.ts` dùng
 `@firebase/rules-unit-testing`.
-Hiện có **37 unit test** (22 book-001 + 15 clinical) và **39 Rules test**
-(33 cũ + 6 clinic-001: anonymous đọc patients/encounters, thiếu giám hộ <72
-tháng, staff sửa đơn thuốc bị chặn, VA kiểu số, cấm xóa encounter, staff tạo
-encounter `in_progress`).
+Hiện có **55 unit test** (22 book-001 + 15 clinical + 18 refraction) và **48
+Rules test** (39 cũ + 9 refraction-001: token anonymous còn hạn/hết hạn/thu hồi,
+cấm list, staff tạo/thu hồi, lensType ngoài enum, axis 181, cấm xóa refraction).
 CI chạy các bước trên mỗi push `main`: https://github.com/drthe92/pk-mat/actions
 
 ## Module Đặt lịch (`/book`)
@@ -110,6 +110,29 @@ CI chạy các bước trên mỗi push `main`: https://github.com/drthe92/pk-ma
   `prescriptions` đã siết theo yêu cầu clinic-001.
 - ID lượt khám dùng Firestore auto-ID; `queueOrder = Date.now()`;
   `patientSnapshot` denormalize để dashboard không N+1.
+
+## Khúc xạ + đơn kính (`/clinic/:encounterId`)
+
+- Khối **Khúc xạ** nằm ngay dưới phần khám lâm sàng, 3 tầng **Old Rx /
+  Objective / Final Rx**; mỗi mắt OD/OS nhập SPH/CYL/AXIS, ADD, PD xa/gần, VA
+  sau kính. Nút **Tải Old Rx từ lần gần nhất** lấy `refractions` mới nhất của
+  bệnh nhân (query `patientId` + `visitDate desc limit 1`).
+- Chọn **8 loại tròng** (`SV_Glasses`, `Bifocal`, `Progressive`,
+  `Myopia_Control`, `SV_Contact`, `Progressive_Contact`, `Ortho_K`, `Other`);
+  trường ADD/PD/BC-DIA-Hãng-Lịch đeo tự ẩn/hiện theo loại tròng.
+- **Lưu khúc xạ** ghi `refractions/{encounterId}` tách khỏi encounter, có
+  `version` +1 (optimistic locking mềm), lưu được khi offline và hiện badge
+  “Đang offline — chờ đồng bộ”.
+- **In đơn kính (A4)** hỏi hiệu lực QR **30 hoặc 90 ngày**; QR sinh 100% tại
+  trình duyệt bằng thư viện `qrcode` (SVG), URL chỉ
+  `https://<domain>/#/lookup?t=<tokenId>` — không có Encounter_ID/Patient_ID/
+  SĐT/tên. Khi offline: ẩn QR, báo “Chưa có mạng để kích hoạt QR” và vẫn in
+  đơn giấy.
+- Token lưu ở `share_tokens/{tokenId}` (24 byte base64url ≥192 bit), mặc định
+  30 ngày, `revoked: false`; thu hồi bằng `revoked: true` (link chết tức thì).
+  In lại đơn đang hoạt động sẽ **cập nhật** token hiện có của lượt khám.
+- Domain QR lấy từ `VITE_PUBLIC_ORIGIN` (tùy chọn), mặc định
+  `https://pk.matcauvong.com`.
 
 ## Deploy
 
