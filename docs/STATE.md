@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-06 06:09 UTC (book-001)
+Cập nhật: 2026-12-06 06:35 UTC (rename-001)
 
 ## Đã xong
 
@@ -9,12 +9,12 @@ Cập nhật: 2026-12-06 06:09 UTC (book-001)
   tiếng Việt, header "PHÒNG KHÁM MẮT CẦU VỒNG"; riêng `/book` đã nối dữ liệu
   ở book-001.
 - `src/types`: schema Firestore theo §3 + sửa đổi Phần B (patients, appointments,
-  encounters, refractions, prescriptions, medicines, shareTokens, slot_counters,
+  encounters, refractions, prescriptions, medicines, share_tokens, slot_counters,
   schedule_overrides, clinic_config/schedule).
 - `src/core/firebaseClient`: init từ `VITE_FIREBASE_*`, Emulator khi DEV,
   Firestore persistent cache; không hard-code config thật.
 - `firestore.rules`: single-operator (`staff:true`), booking +1/≤3/≤7 ngày,
-  shareTokens get có hạn/thu hồi, cấm anonymous list, cấm delete hồ sơ.
+  share_tokens get có hạn/thu hồi, cấm anonymous list, cấm delete hồ sơ.
 - `firestore.indexes.json`, `firebase.json` (Firestore :8080, Auth :9099).
 - Test Rules âm tính + dương tính cơ bản; CI lint → typecheck → rules test → build.
 - Khách tự hủy lịch trước giờ hẹn (chốt 2026-12-06): chỉ chủ lịch, chỉ đổi
@@ -29,6 +29,15 @@ Cập nhật: 2026-12-06 06:09 UTC (book-001)
   `/book` online-only, consent Nghị định 13/2023, "Lịch của tôi" theo phiên.
   22 unit test + 31 Rules test pass trên Emulator (JRE Temurin 21 ở
   `/tmp/opencode`; port 18080 tạm vì 8080 bị `python http.server` chiếm).
+- **rename-001 (2026-12-06):** thống nhất tên theo plan-neon-gap §7 —
+  `share_tokens`, `staff_users`, `clinic_config`, `schedule_overrides`,
+  `slot_counters`; bỏ bộ đếm slot theo ngày, collection tài khoản nội bộ cũ
+  và nhật ký thao tác riêng; encounter chỉ 3 trạng thái; `lensType` 8 giá trị;
+  appointment dùng `guestDob`/`notes`; ID counter
+  `slot_counters/{YYYY-MM-DD_HHmm}` (không dấu hai chấm, đổi cả Rules + repo
+  + test). Rules chỉ còn helper `isStaff()` + `hasRole()` (chừa Phase 2).
+  Thêm 2 Rules test (ID có dấu hai chấm bị chặn, lensType đúng 8 giá trị)
+  → 33/33.
 - Bỏ hẳn bộ đếm slot theo ngày của Phần A (user chốt 2026-12-06 12:09): chỉ
   dùng `slot_counters/{YYYY-MM-DD_HHmm}`. Đã xóa type deprecated
   `SlotAvailabilityDay` trong `src/types/firestore.ts` và mọi tham chiếu trong
@@ -41,8 +50,8 @@ Cập nhật: 2026-12-06 06:09 UTC (book-001)
 ## Chưa xong
 
 - Dell5468 không có Java hệ thống; Rules test chạy được bằng JRE Temurin 21
-  portable ở `/tmp/opencode` (31/31 pass). Vẫn cần CI xác nhận lại và nên cài
-  Java cố định trên máy.
+  portable ở `/tmp/opencode` (33/33 pass sau rename-001). Vẫn cần CI xác nhận
+  lại và nên cài Java cố định trên máy.
 - `printEngine` và repositories của tiếp nhận/khám/khúc xạ/tra cứu còn TODO.
 - Chưa có auth guard staff, PWA, migration, config Firebase thật.
 - Project `pk-matcauvong-emr` đã tạo nhưng chưa có web app / Firestore DB /
@@ -68,10 +77,8 @@ Cập nhật: 2026-12-06 06:09 UTC (book-001)
 
 ## Cần quyết
 
-- Lịch nghỉ: dùng `schedule_overrides` theo Phần B (đã chọn).
-- ID counter: Rules đang tính `slot_counters/{date}_{HH:mm}` (có dấu hai
-  chấm), trong khi mô tả thiết kế ghi `_HHmm`. Đã bám Rules để transaction
-  chạy được — xác nhận giữ nguyên hay đổi Rules + test sang `_HHmm`.
-- "Lịch của tôi": Rules cấm anonymous `list appointments`, nên không thể
-  query `where bookedByUid == uid`. Đang lưu ID theo UID trong `localStorage`
-  + `get` từng lịch. Xác nhận cách này, hay mở `list` có giới hạn cho chủ lịch.
+- Không có mục mới từ rename-001. Hai điểm cũ đã chốt: ID counter dùng
+  `slot_counters/{YYYY-MM-DD_HHmm}` (không dấu hai chấm); "Lịch của tôi" giữ
+  `localStorage` + `get` từng lịch (không mở `list` cho anonymous).
+- Chờ bác sĩ (plan-neon-gap §8.2): cách đăng nhập staff, nội dung `clinicInfo`
+  in A4, `guestDob` bắt buộc hay tùy chọn, ca `Examining` dở khi migrate.

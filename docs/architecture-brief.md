@@ -7,11 +7,11 @@ Không viết lại big-bang trong lúc PK đang chạy. Hệ cũ Sheets+GAS+Blo
 
 ## Module phải có (giữ nguyên nghiệp vụ hệ cũ)
 1. Đặt lịch — slot 30 phút, tối đa 3 BN/slot, T2–T6 18–21h, T7–CN 8–11h & 14–17h, đặt trước ≤7 ngày, lịch nghỉ.
-2. Tiếp nhận — upsert bệnh nhân + tạo Encounter `Waiting`, giám hộ bắt buộc nếu <72 tháng tuổi.
+2. Tiếp nhận — upsert bệnh nhân + tạo Encounter `in_progress`, giám hộ bắt buộc nếu <72 tháng tuổi.
 3. Khám lâm sàng — CC, HPI, tiền sử, VA UC/CC, IOP, khám thực thể, chẩn đoán, kê đơn thuốc.
-4. Khúc xạ — Old Rx / Objective / Final Rx, Lens_Type (SV, Progressive, Bifocal, SV Contact, Progressive Contact, Ortho-K), ADD, PD, Instructions.
-5. Tra cứu — bệnh nhân tự xem lịch sử + PDF bệnh án / đơn kính. Không dùng SĐT + năm sinh vĩnh viễn nữa.
-6. Dashboard / hàng đợi — Waiting / Examining, polling hoặc realtime.
+4. Khúc xạ — Old Rx / Objective / Final Rx, Lens_Type (`SV_Glasses`, `Bifocal`, `Progressive`, `Myopia_Control`, `SV_Contact`, `Progressive_Contact`, `Ortho_K`, `Other`), ADD, PD, Instructions.
+5. Tra cứu — bệnh nhân tự xem lịch sử + PDF bệnh án / đơn kính qua `share_tokens`. Không dùng SĐT + năm sinh vĩnh viễn nữa.
+6. Dashboard / hàng đợi — `in_progress` / `completed`, polling hoặc realtime.
 7. In PDF — bệnh án, đơn kính, đơn thuốc, QR tra cứu có hạn.
 
 ## Ràng buộc kiến trúc (user chốt 6/12/2026)
@@ -38,7 +38,7 @@ Không viết lại big-bang trong lúc PK đang chạy. Hệ cũ Sheets+GAS+Blo
 ## Repo / deploy (đề xuất cho Neon phản biện, chưa chốt)
 - Repo mới (tên đề xuất: `pk-mat-firebase` hoặc `cauvong-emr`), git, Vite + TypeScript + Firebase SDK modular. Hoặc vanilla TS nếu Neon chứng minh React là thừa cho quy mô này — cần lý do rõ ràng, không chọn framework theo thói quen.
 - Deploy: GitHub Actions → GitHub Pages (public static) + đồng bộ cùng build lên dell5468 (rsync/scp, serve tĩnh). Firebase config qua env, không commit secret.
-- Firestore collections đề xuất (Neon được quyền sửa): `patients, appointments, encounters, refractions, prescriptions, medicines, auditLog, clinicConfig/schedule`.
+- Firestore collections (theo plan-neon-gap §7): `patients, appointments, encounters, refractions, prescriptions, medicines, share_tokens, staff_users, clinic_config/schedule, schedule_overrides, slot_counters`. Không có collection nhật ký thao tác riêng; truy vết bằng `createdAt/createdBy/updatedAt/updatedBy`.
 - Chưa quyết, cần Neon trả lời: offline khi mất mạng làm tới đâu (Firestore offline persistence đủ không?), PDF làm client-side hay Function, tra cứu bệnh nhân dùng Anonymous Auth + custom token hay link ký hạn?
 
 ## Tiêu chí xong của bước thiết kế

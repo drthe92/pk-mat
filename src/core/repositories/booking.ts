@@ -3,9 +3,8 @@
  * UI không gọi thẳng SDK.
  *
  * Ghi chú quan trọng:
- * - ID document counter do Rules quy định: `date + '_' + scheduledSlot`,
- *   tức `2026-12-08_18:00` (slotTime có dấu hai chấm). Thiết kế ghi tắt là
- *   `YYYY-MM-DD_HHmm`; bám theo Rules để transaction qua được.
+ * - ID document counter do Rules quy định: `date + '_' + HHmm`, tức
+ *   `2026-12-08_1800` (bỏ dấu hai chấm khỏi giờ) — plan-neon-gap §7(a).
  * - `schedule_overrides.isClosed` / `closedSlots` là nguồn sự thật duy nhất
  *   cho ngày nghỉ; không đọc `reason` để quyết định.
  * - `appointments` cấm anonymous `list`; vì vậy "Lịch của tôi" dùng chỉ mục ID
@@ -200,9 +199,9 @@ async function readSettings(): Promise<BookingSettings> {
   }
 }
 
-/** ID counter đúng như Rules: `YYYY-MM-DD_HH:mm`. */
+/** ID counter đúng như Rules: `YYYY-MM-DD_HHmm` (không dấu hai chấm). */
 export function slotCounterId(date: IsoDate, slot: IsoTime): string {
-  return `${date}_${slot}`
+  return `${date}_${slot.replace(':', '')}`
 }
 
 function readOverride(data: DocumentData): {
@@ -403,11 +402,11 @@ export async function bookAppointment(
       transaction.set(appointmentRef, {
         guestName: values.guestName,
         guestPhone: values.guestPhone,
-        dob: values.dob === '' ? null : values.dob,
+        guestDob: values.dob === '' ? null : values.dob,
         scheduledDate: values.scheduledDate,
         scheduledSlot: values.scheduledSlot,
         slotStartAt: Timestamp.fromDate(start),
-        note: values.note,
+        notes: values.note,
         status: 'booked',
         bookedByUid: user.uid,
         patientId: null,

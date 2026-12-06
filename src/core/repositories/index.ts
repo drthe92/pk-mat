@@ -9,7 +9,7 @@
  * - listMyAppointments (theo phiên, get từng lịch — Rules cấm anonymous list)
  *
  * TODO các module sau: patients, encounters, refractions/prescriptions,
- * medicines, shareTokens, schedule (ghi ngày nghỉ), printEngine.
+ * medicines, share_tokens, schedule (ghi ngày nghỉ), printEngine.
  */
 
 export * from './booking'

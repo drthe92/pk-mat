@@ -50,9 +50,9 @@ npm run preview      # xem bản build
 Chạy riêng test Rules khi emulator đã bật: `npm run test:rules:run`.
 Unit test ở `test/unit/*.test.ts`; Rules test ở `test/rules/*.test.ts` dùng
 `@firebase/rules-unit-testing`.
-Hiện có **22 unit test** (validators + sinh slot) và **31 Rules test** (25 cũ
-+ 6 test đặt lịch mới: ngày nghỉ, `closedSlots`, slot thứ 4, quá giờ, anonymous
-list, counter +1).
+Hiện có **22 unit test** (validators + sinh slot) và **33 Rules test** (31 của
+book-001 + 2 test rename-001: counter ID có dấu hai chấm bị chặn, `lensType`
+đúng 8 giá trị).
 CI chạy các bước trên mỗi push `main`: https://github.com/drthe92/pk-mat/actions
 
 ## Module Đặt lịch (`/book`)
@@ -65,8 +65,8 @@ CI chạy các bước trên mỗi push `main`: https://github.com/drthe92/pk-ma
   + `slot_counters`, từ chối ngày nghỉ/slot nghỉ/quá 3/quá giờ/quá 7 ngày,
   tạo `appointments/{autoId}` và counter `+1` (hoặc tạo mới `count = 1`).
   Khi slot vừa đầy báo *"Khung giờ vừa đầy, vui lòng chọn giờ khác"*.
-- ID counter bám đúng Rules: `slot_counters/{YYYY-MM-DD_HH:mm}` (có dấu hai
-  chấm), ví dụ `2026-12-08_18:00`.
+- ID counter bám đúng Rules: `slot_counters/{YYYY-MM-DD_HHmm}` (không dấu hai
+  chấm), ví dụ `2026-12-08_1800`.
 - Khách tự hủy trước giờ hẹn: 1 transaction đổi `status` sang `cancelled` và
   giảm counter đúng 1 kèm `cancelledApptId` (khớp `ownerCancel` +
   `cancelCounterLinked`).
@@ -122,6 +122,8 @@ firebase.json          Firestore + emulators (8080/9099)
 
 Spark thuần 100% · 0 Cloud Function · single-operator (`staff:true`) ·
 offline-tolerant không local-first · subdomain `pk.matcauvong.com` ·
+tên collection snake_case theo plan-neon-gap §7 (`share_tokens`, `staff_users`,
+`clinic_config`, `schedule_overrides`, `slot_counters`) ·
 mọi giấy in A4 · QR 30 ngày (xem lượt đó + lịch sử tóm tắt) ·
 giữ cổng tra cứu tối thiểu · kho/bán hàng để Phase 2 ·
 khách tự hủy lịch trước giờ hẹn (chỉ chủ lịch; counter giảm đúng 1) ·

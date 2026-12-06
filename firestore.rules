@@ -1,13 +1,14 @@
 rules_version = '2';
 
 // PK Mắt Cầu Vồng — Firestore Rules Phase 1 (single-operator).
-// Quyền staff lấy từ Custom Claim `staff: true` (không đọc users/staff_users
+// Quyền staff lấy từ Custom Claim `staff: true` (không đọc staff_users
 // trong Rules để tránh tốn read và tránh vòng lặp quyền).
 //
-// Ghi chú Phần B (thắng Phần A):
-// - Bộ đếm slot là `slot_counters/{YYYY-MM-DD_HHmm}` (chỉ số đếm, không PII).
+// Ghi chú đã chốt (plan-neon-gap §7):
+// - Bộ đếm slot là `slot_counters/{YYYY-MM-DD_HHmm}`, ID không có dấu hai chấm.
 // - Encounter rút gọn vòng đời in_progress -> completed / cancelled.
-// - Không có auditLogs ở Phase 1.
+// - Phase 1 không có collection nhật ký thao tác riêng; truy vết bằng
+//   createdAt/createdBy/updatedAt/updatedBy trên từng document.
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -20,6 +21,11 @@ service cloud.firestore {
 
     function isStaff() {
       return signedIn() && request.auth.token.staff == true;
+    }
+
+    // Chừa sẵn cho Phase 2 (nhiều vai); Phase 1 chưa dùng.
+    function hasRole(roles) {
+      return isStaff() && request.auth.token.role in roles;
     }
 
     function isNonEmptyString(value, maxLen) {
@@ -119,11 +125,12 @@ service cloud.firestore {
         && data.hasPrescription is bool;
     }
 
+    // ID counter: `YYYY-MM-DD_HHmm` — bỏ dấu hai chấm khỏi giờ.
     function validSlotDoc(slotId) {
       return request.resource.data.date is string
         && request.resource.data.slotTime is string
         && slotId == request.resource.data.date + '_'
-          + request.resource.data.slotTime
+          + request.resource.data.slotTime.replace(':', '')
         && request.resource.data.lastApptId is string
         && request.resource.data.lastApptId.size() >= 1;
     }
@@ -224,13 +231,13 @@ service cloud.firestore {
       return getAfter(
           slotCounterPath(
             request.resource.data.scheduledDate + '_'
-              + request.resource.data.scheduledSlot
+              + request.resource.data.scheduledSlot.replace(':', '')
           )
         ).data.lastApptId == appointmentId
         && getAfter(
           slotCounterPath(
             request.resource.data.scheduledDate + '_'
-              + request.resource.data.scheduledSlot
+              + request.resource.data.scheduledSlot.replace(':', '')
           )
         ).data.count <= 3;
     }
@@ -311,8 +318,8 @@ service cloud.firestore {
       allow create, update: if isStaff()
         && request.resource.data.encounterId == encounterId
         && request.resource.data.lensType in [
-          'SV', 'Progressive', 'Bifocal', 'SV_Contact',
-          'Progressive_Contact', 'Ortho_K', 'Myopia_Control', 'Contact_Lens'
+          'SV_Glasses', 'Bifocal', 'Progressive', 'Myopia_Control',
+          'SV_Contact', 'Progressive_Contact', 'Ortho_K', 'Other'
         ]
         && validOldRx(request.resource.data.oldRx)
         && validFinalRx(request.resource.data.finalRx);
@@ -337,7 +344,7 @@ service cloud.firestore {
 
     /* --------------------------- share tokens -------------------------- */
 
-    match /shareTokens/{tokenId} {
+    match /share_tokens/{tokenId} {
       // Bệnh nhân không đăng nhập: chỉ get đúng token còn hiệu lực.
       allow get: if isStaff()
         || (resource.data.revoked == false

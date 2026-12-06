@@ -46,17 +46,18 @@ function isoDate(offsetDays: number) {
 
 const slotDate = isoDate(2)
 const slotTime = '18:00'
-const slotId = `${slotDate}_${slotTime}`
+// ID counter không có dấu hai chấm: YYYY-MM-DD_HHmm (plan-neon-gap §7(a)).
+const slotId = `${slotDate}_${slotTime.replace(':', '')}`
 
 function appointmentData(overrides: Record<string, unknown> = {}) {
   return {
     guestName: 'Nguyễn Văn A',
     guestPhone: '0912345678',
-    dob: '1990-01-01',
+    guestDob: '1990-01-01',
     scheduledDate: slotDate,
     scheduledSlot: slotTime,
     slotStartAt: Timestamp.fromMillis(Date.now() + 2 * DAY_MS),
-    note: '',
+    notes: '',
     status: 'booked',
     bookedByUid: ANON_UID,
     patientId: null,
@@ -374,6 +375,23 @@ describe('appointments + slot_counters', () => {
     await assertFails(batch.commit())
   })
 
+  it('counter ID còn dấu hai chấm bị chặn', async () => {
+    const appointmentId = 'appt-colon-id'
+    const db = anonDb()
+    const batch = writeBatch(db)
+    batch.set(
+      doc(db, 'appointments', appointmentId),
+      appointmentData({ bookedByUid: ANON_UID }),
+    )
+    // Sai định dạng: giữ nguyên dấu hai chấm trong giờ thay vì bỏ đi.
+    batch.set(
+      doc(db, 'slot_counters', `${slotDate}_${slotTime}`),
+      counterData(1, appointmentId),
+    )
+
+    await assertFails(batch.commit())
+  })
+
   it('đặt quá 7 ngày bị chặn', async () => {
     const appointmentId = 'appt-too-far'
     const db = anonDb()
@@ -529,26 +547,26 @@ describe('khách tự hủy lịch', () => {
   })
 })
 
-describe('shareTokens', () => {
-  it('anonymous không list được shareTokens', async () => {
+describe('share_tokens', () => {
+  it('anonymous không list được share_tokens', async () => {
     await testEnv.withSecurityRulesDisabled(async (context) => {
       await setDoc(
-        doc(context.firestore(), 'shareTokens', 'a'.repeat(43)),
+        doc(context.firestore(), 'share_tokens', 'a'.repeat(43)),
         tokenData(),
       )
     })
 
-    await assertFails(getDocs(collection(anonDb(), 'shareTokens')))
+    await assertFails(getDocs(collection(anonDb(), 'share_tokens')))
   })
 
   it('token còn hiệu lực get được', async () => {
     const token = 'b'.repeat(43)
     await testEnv.withSecurityRulesDisabled(async (context) => {
-      await setDoc(doc(context.firestore(), 'shareTokens', token), tokenData())
+      await setDoc(doc(context.firestore(), 'share_tokens', token), tokenData())
     })
 
     await assertSucceeds(
-      getDoc(doc(testEnv.unauthenticatedContext().firestore(), 'shareTokens', token)),
+      getDoc(doc(testEnv.unauthenticatedContext().firestore(), 'share_tokens', token)),
     )
   })
 
@@ -556,7 +574,7 @@ describe('shareTokens', () => {
     const token = 'c'.repeat(43)
     await testEnv.withSecurityRulesDisabled(async (context) => {
       await setDoc(
-        doc(context.firestore(), 'shareTokens', token),
+        doc(context.firestore(), 'share_tokens', token),
         tokenData({
           expiresAt: Timestamp.fromMillis(Date.now() - DAY_MS),
         }),
@@ -564,7 +582,7 @@ describe('shareTokens', () => {
     })
 
     await assertFails(
-      getDoc(doc(testEnv.unauthenticatedContext().firestore(), 'shareTokens', token)),
+      getDoc(doc(testEnv.unauthenticatedContext().firestore(), 'share_tokens', token)),
     )
   })
 
@@ -572,13 +590,13 @@ describe('shareTokens', () => {
     const token = 'd'.repeat(43)
     await testEnv.withSecurityRulesDisabled(async (context) => {
       await setDoc(
-        doc(context.firestore(), 'shareTokens', token),
+        doc(context.firestore(), 'share_tokens', token),
         tokenData({ revoked: true }),
       )
     })
 
     await assertFails(
-      getDoc(doc(testEnv.unauthenticatedContext().firestore(), 'shareTokens', token)),
+      getDoc(doc(testEnv.unauthenticatedContext().firestore(), 'share_tokens', token)),
     )
   })
 })
@@ -605,6 +623,61 @@ describe('clinical records', () => {
 
     await assertSucceeds(
       setDoc(doc(db, 'encounters', 'encounter-good-va'), encounterData()),
+    )
+  })
+
+  it('lensType theo đúng 8 giá trị chuẩn', async () => {
+    const db = staffDb()
+    const rx = {
+      encounterId: 'enc-rx',
+      patientId: 'patient-1',
+      visitDate: isoDate(0),
+      oldRx: {
+        od: { sph: 0, cyl: 0, axis: null },
+        os: { sph: 0, cyl: 0, axis: null },
+        addOd: null,
+        addOs: null,
+        pd: null,
+      },
+      objective: null,
+      finalRx: {
+        od: { sph: -1, cyl: 0, axis: null },
+        os: { sph: -1, cyl: 0, axis: null },
+        addOd: null,
+        addOs: null,
+        pdFar: 62,
+        pdNear: null,
+        vaOd: '10/10',
+        vaOs: '10/10',
+      },
+      instructions: '',
+      optometristUid: STAFF_UID,
+      createdAt: Timestamp.now(),
+      updatedAt: Timestamp.now(),
+      updatedBy: STAFF_UID,
+    }
+
+    const lensTypes = [
+      'SV_Glasses',
+      'Bifocal',
+      'Progressive',
+      'Myopia_Control',
+      'SV_Contact',
+      'Progressive_Contact',
+      'Ortho_K',
+      'Other',
+    ]
+    for (const lensType of lensTypes) {
+      await assertSucceeds(
+        setDoc(doc(db, 'refractions', 'enc-rx'), { ...rx, lensType }),
+      )
+    }
+
+    await assertFails(
+      setDoc(doc(db, 'refractions', 'enc-rx'), {
+        ...rx,
+        lensType: 'Not_A_Lens',
+      }),
     )
   })
 

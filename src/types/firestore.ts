@@ -92,17 +92,20 @@ export type AppointmentStatus =
 export interface Appointment {
   guestName: string
   guestPhone: string
-  dob: IsoDate | null
+  guestDob: IsoDate | null
   scheduledDate: IsoDate
   scheduledSlot: IsoTime
   /** Dùng cho Rules: phải > request.time và <= request.time + 7 ngày. */
   slotStartAt: Timestamp
-  note: string
+  notes: string
   status: AppointmentStatus
   /** Anonymous UID hoặc staff UID. */
   bookedByUid: string
   patientId: string | null
   encounterId: string | null
+  /** Chỉ có khi status = cancelled. */
+  cancelledAt?: Timestamp | null
+  cancelledBy?: string | null
   createdAt: Timestamp
   updatedAt: Timestamp
 }
@@ -278,15 +281,16 @@ export interface FinalRefraction {
   vaOs: string
 }
 
+/** 8 giá trị chuẩn — plan-neon-gap §7(f2). */
 export type LensType =
-  | 'SV'
-  | 'Progressive'
+  | 'SV_Glasses'
   | 'Bifocal'
+  | 'Progressive'
+  | 'Myopia_Control'
   | 'SV_Contact'
   | 'Progressive_Contact'
   | 'Ortho_K'
-  | 'Myopia_Control'
-  | 'Contact_Lens'
+  | 'Other'
 
 /** Document `refractions/{encounterId}` — quan hệ 1-1 với encounter. */
 export interface Refraction {
@@ -380,7 +384,7 @@ export interface ShareTokenPayload {
   history: ShareTokenHistoryItem[]
 }
 
-/** Document `shareTokens/{tokenId}`; tokenId >= 32 ký tự base64url. */
+/** Document `share_tokens/{tokenId}`; tokenId >= 32 ký tự base64url. */
 export interface ShareToken {
   patientId: string
   encounterId: string

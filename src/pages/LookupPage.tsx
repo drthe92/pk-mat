@@ -39,7 +39,7 @@ export function LookupPage() {
       <EmptyState
         testId="lookup-empty"
         title="Chưa có hồ sơ để hiển thị"
-        description="Phase 1 scaffold chưa đọc shareTokens. Cổng tra cứu tối thiểu sẽ đọc đúng một token còn hiệu lực và hiển thị lượt khám + lịch sử tóm tắt."
+        description="Phase 1 scaffold chưa đọc share_tokens. Cổng tra cứu tối thiểu sẽ đọc đúng một token còn hiệu lực và hiển thị lượt khám + lịch sử tóm tắt."
       />
     </section>
   )

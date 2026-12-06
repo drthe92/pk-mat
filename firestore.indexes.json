@@ -75,7 +75,7 @@
       ]
     },
     {
-      "collectionGroup": "shareTokens",
+      "collectionGroup": "share_tokens",
       "queryScope": "COLLECTION",
       "fields": [
         { "fieldPath": "encounterId", "order": "ASCENDING" },
@@ -83,7 +83,7 @@
       ]
     },
     {
-      "collectionGroup": "shareTokens",
+      "collectionGroup": "share_tokens",
       "queryScope": "COLLECTION",
       "fields": [
         { "fieldPath": "patientId", "order": "ASCENDING" },
