@@ -6,8 +6,8 @@ Một bản build chạy được cả GitHub Pages và dell5468 nhờ `base: '.
 
 > Repo có app shell, types, Firestore Rules, test Rules, **module Đặt lịch**,
 > **module Tiếp nhận + Khám lâm sàng + Đơn thuốc**, **module Khúc xạ + Kèm
-> đơn kính + QR** và **cổng tra cứu chỉ-đọc**. In bệnh án/đơn thuốc đầy đủ và
-> migration còn là placeholder. Xem mục "Chưa có".
+> đơn kính + QR**, **cổng tra cứu chỉ-đọc** và **in A4 client-side** (bệnh án /
+> đơn kính / đơn thuốc). Migration còn là placeholder. Xem mục "Chưa có".
 
 ## Yêu cầu
 
@@ -192,6 +192,41 @@ CI chạy các bước trên mỗi push `main`: https://github.com/drthe92/pk-ma
   của lượt khám, nút **Copy**, **Thu hồi 1 chạm**; nút **Tạo link mới / gia
   hạn** 7/30/90 ngày (90 chỉ khi có đơn kính), tái dùng `createShareToken`.
 
+## In ấn A4 (client-side)
+
+- Mọi giấy in dùng **cùng một printEngine** (`src/core/printEngine/`), khổ
+  **A4** (`@page { size: A4; margin: 12mm }`), `break-inside: avoid` cho từng
+  khối/bảng, không Cloud Function, không lưu file PDF.
+- Ba mẫu dùng chung cho staff và bệnh nhân:
+  - **Bệnh án** (`MedicalRecordPrint`): định danh, lý do khám, BCVA
+    `encounters.va.bcOd/bcOs`, nhãn áp, khám 9 bộ phận, chẩn đoán, tóm tắt đơn
+    kính/đơn thuốc, **Hướng xử trí & Tư vấn** (`treatmentPlan`, ẩn nếu rỗng),
+    hẹn tái khám.
+  - **Đơn thuốc** (`PrescriptionPrint`): bảng thuốc + liều + cách dùng + lời
+    dặn; dòng **Cân nặng** khi trẻ < 72 tháng (`14,5 kg` hoặc `......... kg`).
+  - **Đơn kính** (`GlassesRxPrint`): bảng OD/OS, chỉ in hàng **Lăng kính** khi
+    có dữ liệu; VA lấy `finalRx.vaOd/vaOs`.
+- Khám thực thể: nếu mọi bộ phận đã nhập đều “Bình thường”/“BT” thì in 1 đoạn
+  gọn liệt kê đủ tên; có bất thường thì in bảng 3 cột **Bộ phận | OD | OS** chỉ
+  cho bộ phận khác thường + dòng liệt kê các bộ phận còn lại. Bộ phận bỏ trống
+  **không** bị gộp vào câu “Bình thường”.
+- Staff: nút **In bệnh án (A4)**, **In đơn thuốc (A4)**, **In đơn kính (A4)**
+  trong `/clinic/:encounterId`. Mỗi lần in mở cửa sổ A4 có đúng **1 nút
+  “In / Lưu PDF”** gọi `window.print()` — chọn *Save as PDF* của trình duyệt.
+  In đơn kính tạo/gia hạn `share_tokens` (7/30/90 ngày) và QR local; bệnh án /
+  đơn thuốc tái dùng token còn hạn hoặc tạo/gia hạn theo mức đang chọn (mặc
+  định 30 ngày).
+- Cổng tra cứu: nút **In / Lưu PDF** in gộp 3 tờ cho lượt đang xem ở
+  `mode: 'portal'` — **ẩn hoàn toàn** SĐT, địa chỉ, CCCD/định danh và khối
+  người giám hộ; **không vẽ QR**, thay bằng dòng *“Bản in từ Cổng tra cứu —
+  Hiệu lực đến DD/MM/YYYY”*. `internalDoctorNote` không in ở cả hai mode.
+- ONLINE-ONLY: mất mạng thì nút in bị khóa và hiện thông báo; QR luôn sinh
+  local (không gọi API ngoài). Font dùng Times New Roman / Liberation Serif /
+  DejaVu Serif có sẵn, không tải font ngoài nên tiếng Việt không lỗi.
+- Tiêu đề phòng khám đọc động từ `clinic_config/schedule.clinicInfo`; chạy
+  `npm run seed:emulator` để seed đúng giá trị (Phòng khám Mắt Cầu Vồng ·
+  `0973792103` · `BS CK1 Ngô Hữu Thế` · giờ mở cửa).
+
 ## Deploy
 
 ### GitHub Pages
@@ -225,7 +260,7 @@ src/
     repositories/      booking, clinic, refraction, lookup (Portal chỉ-đọc)
     lookup/            logic thuần token + dựng share payload (unit test)
     validators/        booking (SĐT/ngày/slot) + clinical (VA, IOP, giám hộ <72th)
-    printEngine/       in đơn kính A4 client-side + QR local
+    printEngine/       in A4 client-side (bệnh án / đơn kính / đơn thuốc) + QR local
   types/               schema Firestore (patients, encounters, prescriptions, ...)
 scripts/               seed-emulator.mjs (Auth Emulator, DEV only)
 test/unit/             unit test booking + clinical + lookup (không cần Emulator)
@@ -252,7 +287,8 @@ migrate giữ cả bản ghi test (không làm trong đợt này).
 
 ## Chưa có (cần làm ở bước sau)
 
-- In bệnh án/đơn thuốc A4 đầy đủ (Portal đã in bằng print CSS), PWA.
+- In thử PDF thật trên Chrome/máy in A4 để kiểm khổ giấy (môi trường dev hiện
+  chưa có trình duyệt đồ họa), PWA.
 - Migration dữ liệu từ Sheets (giữ cả bản ghi test, ca `Examining` →
   `in_progress`).
 - Project Firebase `pk-matcauvong-emr` đã tạo (Spark, chưa có web app /

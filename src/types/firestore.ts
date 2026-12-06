@@ -46,6 +46,9 @@ export interface ClinicInfo {
   name: string
   address: string
   phone: string
+  /** Giờ mở cửa, ví dụ "T2–T6 18–21h / T7–CN 8–11h & 14–17h". */
+  hours?: string
+  doctorTitle?: string
   doctorName: string
 }
 

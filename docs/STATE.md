@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-06 11:27 UTC (lookup-001)
+Cập nhật: 2026-12-06 11:45 UTC (print-001)
 
 ## Đã xong
 
@@ -225,15 +225,50 @@ Cập nhật: 2026-12-06 11:27 UTC (lookup-001)
     guardian deny, internalDoctorNote deny) pass trên Emulator (JRE Temurin 21
     `/tmp/opencode/jdk-21.0.13.1+2-jre`, cổng 18080 tạm vì 8080 bận).
 
+- **print-001 (2026-12-06 11:45 UTC):** in A4 client-side dùng chung printEngine.
+  - `src/core/printEngine`: 3 builder thuần `buildMedicalRecordHtml`,
+    `buildPrescriptionHtml`, `buildGlassesRxHtml` (bắt buộc
+    `mode: 'clinic' | 'portal'`), CSS `@page A4` 12mm + `break-inside: avoid`;
+    mỗi cửa sổ in chỉ có **1 nút “In / Lưu PDF”** gọi `window.print()`.
+  - `mode='portal'`: ẩn hoàn toàn SĐT (`phone`/`secondaryPhone`), địa chỉ,
+    CCCD/định danh, toàn bộ khối người giám hộ; **không vẽ QR**, thay bằng dòng
+    “Bản in từ Cổng tra cứu — Hiệu lực đến DD/MM/YYYY”. `internalDoctorNote`
+    không in ở cả hai mode. `mode='clinic'` in đủ PII + QR local từ
+    `share_tokens` (tái dùng `createShareToken`, 7/30/90 ngày).
+  - Bệnh án: BCVA `encounters.va.bcOd/bcOs`, IOP, 9 bộ phận khám (gộp “Bình
+    thường”/“BT” nhưng **không gộp ô trống**; có bất thường → bảng 3 cột
+    Bộ phận | OD | OS + dòng bộ phận còn lại + `otherFindings`), chẩn đoán, tóm
+    tắt đơn kính/đơn thuốc, **Hướng xử trí & Tư vấn** (`treatmentPlan`, ẩn nếu
+    rỗng, đặt trước Hẹn tái khám).
+  - Đơn thuốc: bảng thuốc + liều + tần suất + cách dùng + lời dặn; dòng
+    **Cân nặng** khi trẻ <72 tháng (`14,5 kg` hoặc `......... kg`), ≥72 tháng chỉ
+    khi có `weightKg`; route OD/OS/OU/PO/OTHER; in `guardian.nationalId` +
+    `address` ở mode clinic.
+  - Đơn kính: VA lấy `finalRx.vaOd/vaOs`; hàng **Lăng kính** chỉ in khi
+    `prism.od`/`prism.os` khác null.
+  - `ClinicPage`: thêm nút **In bệnh án (A4)** + **In đơn thuốc (A4)**, giữ
+    **In đơn kính (A4)**; cả 3 khóa khi mất mạng. `LookupPage`: nút
+    **In / Lưu PDF** in gộp 3 tờ portal cho lượt đang xem.
+  - `ClinicInfo` thêm `hours?`/`doctorTitle?`; `scripts/seed-emulator.mjs` seed
+    `clinic_config/schedule.clinicInfo` đúng giá trị user chốt (Phòng khám Mắt
+    Cầu Vồng, địa chỉ Cụm Bông…, `0973792103`, giờ mở cửa, `BS CK1 Ngô Hữu
+    Thế`) + `weeklyHours`/`allowedSlotsByWeekday`.
+  - Test: **111 unit** (90 cũ + 21 print: ngày/VN, đủ trường, BCVA vs finalRx,
+    khám thường/bất thường/ô trống, cân nặng, route, prism, QR URL không PII,
+    PII portal ẩn + clinic hiện nhưng không lộ `internalDoctorNote`). Rules
+    không đổi.
+
 ## Chưa xong
 
 - Dell5468 không có Java hệ thống; Rules test chạy được bằng JRE Temurin 21
   portable ở `/tmp/opencode` (63/63 pass sau lookup-001). Vẫn cần CI xác
   nhận lại và nên cài Java cố định trên máy.
-- Cổng tra cứu `/#/lookup?t=` đã đọc payload snapshot và hiển thị lượt khám +
-  lịch sử tóm tắt; phần in bệnh án/đơn thuốc A4 đầy đủ vẫn là print CSS của
-  trang tra cứu, chưa dùng chung printEngine.
-- Print bệnh án + đơn thuốc (chỉ mới có đơn kính), PWA, migration còn TODO.
+- Chưa in thử ra file PDF thật trên Chrome/máy in A4 (môi trường agent không có
+  trình duyệt đồ họa/Chrome headless); đã kiểm HTML bằng 21 unit test và
+  `npm run preview` trả 200. Cần một lần in thử để xác nhận khổ/ngắt trang.
+- Portal đọc payload snapshot và in gộp 3 tờ A4 bằng printEngine; chưa có bản
+  in lịch sử tóm tắt (chỉ in lượt đang xem).
+- PWA, migration còn TODO.
 - Project `pk-matcauvong-emr` đã tạo nhưng chưa có web app / Firestore DB /
   billing, nên chưa chạy staging/production.
 
@@ -243,8 +278,8 @@ Cập nhật: 2026-12-06 11:27 UTC (lookup-001)
    dell5468.
 2. Tạo web app + Firestore DB trên project `pk-matcauvong-emr`, điền
    `.env.local`, tạo 1 tài khoản staff, gán claim `staff: true`.
-3. In bệnh án/đơn thuốc A4 client-side (đơn kính đã xong; Portal đã in bằng
-   print CSS).
+3. In thử bệnh án/đơn kính/đơn thuốc ra PDF trên Chrome (Save as PDF) và máy
+   in A4 thật để chốt lề/ngắt trang.
 4. Migration 1 lần từ Sheets (giữ cả bản ghi test, ca Examining → in_progress).
 
 ## Ghi chú tài liệu
@@ -281,3 +316,6 @@ Cập nhật: 2026-12-06 11:27 UTC (lookup-001)
   `permission-denied`); Portal dùng một thông báo chung `denied`. Nếu cần
   thông báo khác nhau thật sự thì phải thêm kênh trạng thái công khai (đánh
   đổi nguy cơ dò token) — cần chốt trước khi mở rộng.
+- print-001 không phát sinh câu hỏi kiến trúc mới. Chỉ còn việc in thử PDF thật
+  trên Chrome/máy in A4 để chốt lề và ngắt trang (môi trường agent không có
+  trình duyệt đồ họa).

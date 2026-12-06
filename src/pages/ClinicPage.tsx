@@ -49,7 +49,7 @@ import {
   type PatientDraftErrors,
   type RefractionValidationInput,
 } from '../core/validators'
-import { printGlassesRx, buildLookupUrl } from '../core/printEngine'
+import { printGlassesRx, buildLookupUrl, printMedicalRecord, printPrescription, type PrintPatient } from '../core/printEngine'
 import { currentUserIsStaff } from '../core/auth/staffClaim'
 import type {
   ContactLensSpec,
@@ -1208,6 +1208,9 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     null,
   )
   const [printingRx, setPrintingRx] = useState(false)
+  const [printingRecord, setPrintingRecord] = useState(false)
+  const [printingPrescription, setPrintingPrescription] = useState(false)
+  const [printError, setPrintError] = useState<string | null>(null)
   const [prismOpen, setPrismOpen] = useState(false)
   const [staffClaim, setStaffClaim] = useState(false)
   const [tokenDays, setTokenDays] = useState<7 | 30 | 90>(30)
@@ -1874,6 +1877,192 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     })
   }
 
+  function printPatient(): PrintPatient {
+    return {
+      fullName: snapshot.fullName,
+      patientCode: snapshot.patientCode,
+      dob: snapshot.dob,
+      gender: snapshot.gender,
+      phone: snapshot.phone,
+      secondaryPhone: patient?.secondaryPhone ?? null,
+      nationalId: patient?.nationalId ?? null,
+      address: patient?.address ?? null,
+      guardian: patient?.guardian ?? null,
+      allergies: patient?.allergies ?? '',
+    }
+  }
+
+  function prescriptionItemsFromRows(): PrescriptionItem[] {
+    return rxRows
+      .filter((row) => row.name.trim() !== '')
+      .map((row) => ({
+        lineId: row.lineId,
+        medicineId: row.medicineId,
+        name: row.name.trim(),
+        activeIngredient: row.activeIngredient.trim(),
+        eye: row.eye,
+        dosage: row.dosage.trim(),
+        frequency: row.frequency.trim(),
+        durationDays: Number(row.durationDays) || 0,
+        quantity: Number(row.quantity) || 0,
+        unit: row.unit.trim(),
+        instruction: row.instruction.trim(),
+      }))
+  }
+
+  async function resolveGlassesForPrint(): Promise<{
+    finalRx: FinalRefraction
+    lensType: LensType
+    lensTypeNote: string
+    instructions: string
+  } | null> {
+    if (!encounter) return null
+    if (hasRefractionFormData(refraction)) {
+      const input = refractionSaveInputFromForm(
+        refraction,
+        encounter.patientId,
+        encounter.visitDate,
+      )
+      return {
+        finalRx: input.finalRx,
+        lensType: input.lensType,
+        lensTypeNote: input.lensTypeNote ?? '',
+        instructions: input.instructions,
+      }
+    }
+    if (!encounter.hasRefraction) return null
+    const saved = await getRefraction(encounter.id).catch(() => null)
+    if (!saved) return null
+    return {
+      finalRx: saved.finalRx,
+      lensType: saved.lensType,
+      lensTypeNote: saved.lensTypeNote ?? '',
+      instructions: saved.instructions,
+    }
+  }
+
+  async function ensureShareTokenForPrint(
+    finalRx: FinalRefraction | null,
+  ): Promise<{ tokenId: string; expiresAt: Date } | null> {
+    if (!encounter) return null
+    const payload = buildSharePayload(finalRx)
+    if (!payload) return null
+    const history = await listRxHistory(
+      encounter.patientId,
+      encounter.visitDate,
+      20,
+    ).catch(() => [])
+    const token = await createShareToken(
+      encounter.id,
+      encounter.patientId,
+      { ...payload, history },
+      tokenDays,
+    )
+    const url = buildLookupUrl(token.tokenId)
+    setShareLink(url)
+    setShareExpiresAt(token.expiresAt.toDate())
+    await refreshShareTokens()
+    return { tokenId: token.tokenId, expiresAt: token.expiresAt.toDate() }
+  }
+
+  async function handlePrintMedicalRecord() {
+    if (!encounter || !form) return
+    setPrintError(null)
+    if (!online) {
+      setPrintError('Cần kết nối mạng để tạo mã QR và in bệnh án.')
+      return
+    }
+    setPrintingRecord(true)
+    try {
+      const glasses = await resolveGlassesForPrint()
+      const token = await ensureShareTokenForPrint(glasses?.finalRx ?? null)
+      if (!token) {
+        setPrintError('Không tạo được mã QR để in bệnh án.')
+        return
+      }
+      const items = prescriptionItemsFromRows()
+      const opened = await printMedicalRecord({
+        mode: 'clinic',
+        clinicInfo: await getClinicInfo().catch(() => null),
+        patient: printPatient(),
+        encounterCode: encounter.encounterCode,
+        visitDate: encounter.visitDate,
+        chiefComplaint: form.chiefComplaint,
+        hpi: form.hpi,
+        history: form.history,
+        va: form.va,
+        iop: {
+          od: form.iopOd.trim() === '' ? null : Number(form.iopOd),
+          os: form.iopOs.trim() === '' ? null : Number(form.iopOs),
+          method: form.iopMethod,
+        },
+        exam: form.exam,
+        diagnoses: form.diagnoses,
+        treatmentPlan: form.treatmentPlan,
+        weightKg:
+          form.weightKg.trim() === '' ? null : Number(form.weightKg),
+        patientAgeMonths: encounter.patientAgeMonths,
+        followUpDate: form.followUpDate.trim() === '' ? null : form.followUpDate,
+        followUpNote: encounter.followUpNote ?? '',
+        prescription:
+          items.length > 0 ? { items, generalAdvice: '' } : null,
+        glassesRx: glasses,
+        tokenId: token.tokenId,
+        expiresAt: token.expiresAt,
+      })
+      if (!opened) {
+        setPrintError(
+          'Trình duyệt chặn cửa sổ in. Cho phép popup rồi thử lại.',
+        )
+      }
+    } catch (error) {
+      setPrintError(errorMessage(error, 'Không in được bệnh án.'))
+    } finally {
+      setPrintingRecord(false)
+    }
+  }
+
+  async function handlePrintPrescription() {
+    if (!encounter) return
+    setPrintError(null)
+    if (!online) {
+      setPrintError('Cần kết nối mạng để tạo mã QR và in đơn thuốc.')
+      return
+    }
+    setPrintingPrescription(true)
+    try {
+      const glasses = await resolveGlassesForPrint()
+      const token = await ensureShareTokenForPrint(glasses?.finalRx ?? null)
+      if (!token) {
+        setPrintError('Không tạo được mã QR để in đơn thuốc.')
+        return
+      }
+      const opened = await printPrescription({
+        mode: 'clinic',
+        clinicInfo: await getClinicInfo().catch(() => null),
+        patient: printPatient(),
+        encounterCode: encounter.encounterCode,
+        visitDate: encounter.visitDate,
+        weightKg:
+          form && form.weightKg.trim() !== '' ? Number(form.weightKg) : null,
+        patientAgeMonths: encounter.patientAgeMonths,
+        items: prescriptionItemsFromRows(),
+        generalAdvice: '',
+        tokenId: token.tokenId,
+        expiresAt: token.expiresAt,
+      })
+      if (!opened) {
+        setPrintError(
+          'Trình duyệt chặn cửa sổ in. Cho phép popup rồi thử lại.',
+        )
+      }
+    } catch (error) {
+      setPrintError(errorMessage(error, 'Không in được đơn thuốc.'))
+    } finally {
+      setPrintingPrescription(false)
+    }
+  }
+
   async function copyText(text: string): Promise<boolean> {
     try {
       await navigator.clipboard.writeText(text)
@@ -2023,11 +2212,17 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       const clinicInfo = await getClinicInfo().catch(() => null)
       const snapshot = encounter.patientSnapshot
       const opened = await printGlassesRx({
+        mode: 'clinic',
         clinicInfo,
         patientName: snapshot.fullName,
         patientCode: snapshot.patientCode,
         dob: snapshot.dob,
+        gender: snapshot.gender,
         phone: snapshot.phone,
+        secondaryPhone: patient?.secondaryPhone ?? null,
+        nationalId: patient?.nationalId ?? null,
+        address: patient?.address ?? null,
+        guardian: patient?.guardian ?? null,
         visitDate: encounter.visitDate,
         finalRx: input.finalRx,
         lensType: input.lensType,
@@ -2264,6 +2459,15 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
             Hệ thống tạm dừng, vui lòng kết nối lại. Mọi nút lưu/in đang bị khóa.
           </p>
         </div>
+      )}
+
+      {printError && (
+        <p
+          role="alert"
+          className="rounded-xl border border-red-200 bg-red-50 px-4 py-1.5 text-sm text-red-700"
+        >
+          {printError}
+        </p>
       )}
 
       <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
@@ -2761,6 +2965,14 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
             className="rounded-xl border border-red-200 bg-white px-4 py-2 text-sm font-medium text-red-700 transition hover:bg-red-50 disabled:opacity-50"
           >
             Hủy lượt khám
+          </button>
+          <button
+            type="button"
+            onClick={() => void handlePrintMedicalRecord()}
+            disabled={saving || printingRecord || !online}
+            className="rounded-xl border border-teal-300 bg-white px-4 py-2 text-sm font-semibold text-teal-800 transition hover:bg-teal-50 disabled:opacity-50"
+          >
+            {printingRecord ? 'Đang in…' : 'In bệnh án (A4)'}
           </button>
         </div>
       </div>
@@ -3605,6 +3817,14 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
             className="rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:bg-slate-300"
           >
             {rxSaving ? 'Đang lưu đơn…' : 'Lưu đơn thuốc'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handlePrintPrescription()}
+            disabled={rxSaving || printingPrescription || !online}
+            className="rounded-xl border border-teal-300 bg-white px-4 py-2 text-sm font-semibold text-teal-800 transition hover:bg-teal-50 disabled:opacity-50"
+          >
+            {printingPrescription ? 'Đang in…' : 'In đơn thuốc (A4)'}
           </button>
         </div>
       </div>

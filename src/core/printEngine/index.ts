@@ -1,20 +1,33 @@
+/// <reference types="vite/client" />
+/// <reference lib="dom" />
+
 /**
- * Print engine — in client-side (HTML + @media print), khổ A4 cho mọi giấy in.
+ * Print engine — in client-side (HTML + @media print), khổ A4 cho mọi giấy in
+ * (bệnh án / đơn kính / đơn thuốc). Không Cloud Function, không lưu file PDF.
  *
- * Đã có:
- * - QR sinh 100% tại trình duyệt bằng `qrcode` → SVG sắc nét, không gọi
- *   api.qrserver.com.
- * - Đơn kính A4 (GlassesRxPrint) + dòng hiệu lực QR.
- *
- * TODO task in sau: bệnh án, đơn thuốc.
+ * Quyết định đã chốt 6/12/2026:
+ * - ONLINE-ONLY: QR chỉ sinh khi có mạng; portal không vẽ lại QR.
+ * - Tiêu đề phòng khám đổ động từ `clinic_config/schedule.clinicInfo`.
+ * - `mode: 'portal'` ẩn hoàn toàn SĐT/địa chỉ/CCCD/người giám hộ.
+ * - `internalDoctorNote` KHÔNG in ở cả hai mode.
  */
 
 import QRCode from 'qrcode'
 import type {
   ClinicInfo,
+  Diagnosis,
+  EncounterExam,
+  EyeFindings,
   FinalRefraction,
+  Gender,
+  Guardian,
+  IntraocularPressure,
+  IsoDate,
   LensType,
+  PrescriptionItem,
+  PrescriptionRoute,
   PrismSpec,
+  VisualAcuity,
 } from '../../types/firestore'
 import { LENS_TYPE_LABELS, lensFieldVisibility } from '../validators/refraction'
 
@@ -26,6 +39,8 @@ export const PRINT_PAGE = {
 } as const
 
 export const DEFAULT_PUBLIC_ORIGIN = 'https://pk.matcauvong.com'
+
+export type PrintMode = 'clinic' | 'portal'
 
 /**
  * URL trong QR chỉ gồm domain + `#/lookup?t=<tokenId>`.
@@ -60,12 +75,31 @@ export function formatVietnamDate(value: Date): string {
   }).format(value)
 }
 
+/** Ngày in: nhận ISO `YYYY-MM-DD` hoặc Date; luôn ra DD/MM/YYYY. */
+export function formatPrintDate(value: Date | string | null | undefined): string {
+  if (!value) return '—'
+  if (typeof value === 'string') {
+    const iso = value.trim()
+    const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso)
+    if (match) return `${match[3]}/${match[2]}/${match[1]}`
+    const parsed = new Date(iso)
+    if (!Number.isNaN(parsed.getTime())) return formatVietnamDate(parsed)
+    return iso
+  }
+  return formatVietnamDate(value)
+}
+
 function escapeHtml(value: string): string {
   return value
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+function trimText(value: string | null | undefined): string {
+  return (value ?? '').trim()
 }
 
 function fmt(value: number | null, signed = false): string {
@@ -77,26 +111,639 @@ function fmt(value: number | null, signed = false): string {
 
 function fmtPrism(prism: PrismSpec | null | undefined): string {
   if (!prism) return '—'
-  return `${prism.power.toFixed(2)} Δ ${prism.base}`
+  return `${prism.power.toFixed(2)}Δ ${prism.base}`
+}
+
+export function formatWeightKg(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return '......... kg'
+  }
+  const rounded = Math.round(value * 10) / 10
+  return `${
+    Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1).replace('.', ',')
+  } kg`
+}
+
+/** Số tháng tuổi tại ngày khám (dùng cho quy tắc trẻ < 72 tháng). */
+export function ageMonthsAt(dob: IsoDate, onDate: IsoDate): number | null {
+  const dobMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(dob.trim())
+  const onMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(onDate.trim())
+  if (!dobMatch || !onMatch) return null
+  const [, dy, dm, dd] = dobMatch.map(Number)
+  const [, oy, om, od] = onMatch.map(Number)
+  let months = (oy - dy) * 12 + (om - dm)
+  if (od < dd) months -= 1
+  return months < 0 ? null : months
+}
+
+const ROUTE_LABELS: Record<PrescriptionRoute, string> = {
+  OD: 'Mắt phải (OD)',
+  OS: 'Mắt trái (OS)',
+  OU: 'Hai mắt (OU)',
+  PO: 'Uống (PO)',
+  OTHER: 'Khác',
+}
+
+const EXAM_PARTS: Array<{ key: keyof EyeFindings; label: string }> = [
+  { key: 'eyelidLacrimal', label: 'Mi mắt & Lệ bộ' },
+  { key: 'conjunctiva', label: 'Kết mạc' },
+  { key: 'cornea', label: 'Giác mạc' },
+  { key: 'anteriorChamber', label: 'Tiền phòng' },
+  { key: 'irisPupil', label: 'Mống mắt & Đồng tử' },
+  { key: 'lens', label: 'Thể thủy tinh' },
+  { key: 'vitreous', label: 'Dịch kính' },
+  { key: 'fundus', label: 'Đáy mắt' },
+  { key: 'motilityOrbit', label: 'Vận nhãn & Hốc mắt' },
+]
+
+function isNormalFinding(value: string): boolean {
+  const normalized = value.trim().toLowerCase()
+  return normalized === 'bình thường' || normalized === 'bt'
+}
+
+function routeLabel(route: PrescriptionRoute): string {
+  return ROUTE_LABELS[route] ?? route
+}
+
+export interface PrintPatient {
+  fullName: string
+  patientCode: string
+  dob: IsoDate
+  gender?: Gender
+  /** Các trường dưới đây CHỈ in ở mode 'clinic'. */
+  phone?: string | null
+  secondaryPhone?: string | null
+  nationalId?: string | null
+  address?: string | null
+  guardian?: Guardian | null
+  allergies?: string | null
+}
+
+export interface MedicalRecordPrintData {
+  mode: PrintMode
+  clinicInfo: ClinicInfo | null
+  patient: PrintPatient
+  encounterCode: string
+  visitDate: IsoDate
+  chiefComplaint: string
+  hpi?: string
+  history?: string
+  va?: VisualAcuity | null
+  iop?: IntraocularPressure | null
+  exam?: EncounterExam | null
+  /** Portal chỉ có tóm tắt chữ, không có đủ 9 bộ phận. */
+  examSummary?: string
+  diagnoses: Diagnosis[]
+  treatmentPlan: string
+  internalDoctorNote?: string
+  weightKg?: number | null
+  patientAgeMonths?: number | null
+  followUpDate?: IsoDate | null
+  followUpNote?: string
+  prescription?: { items: PrescriptionItem[]; generalAdvice?: string } | null
+  glassesRx?: {
+    finalRx: FinalRefraction
+    lensType?: LensType | null
+    lensTypeNote?: string
+    instructions?: string
+  } | null
+  tokenId?: string | null
+  expiresAt?: Date | null
+  qrSvg?: string | null
+}
+
+export interface PrescriptionPrintData {
+  mode: PrintMode
+  clinicInfo: ClinicInfo | null
+  patient: PrintPatient
+  encounterCode: string
+  visitDate: IsoDate
+  weightKg?: number | null
+  patientAgeMonths?: number | null
+  items: PrescriptionItem[]
+  generalAdvice?: string
+  /** Cố ý không in — có mặt để test khẳng định builder bỏ qua. */
+  internalDoctorNote?: string
+  tokenId?: string | null
+  expiresAt?: Date | null
+  qrSvg?: string | null
 }
 
 export interface GlassesRxPrintData {
+  mode: PrintMode
   clinicInfo: ClinicInfo | null
   patientName: string
   patientCode: string
-  dob: string
-  phone: string
-  visitDate: string
+  dob: IsoDate
+  gender?: Gender
+  phone?: string | null
+  secondaryPhone?: string | null
+  nationalId?: string | null
+  address?: string | null
+  guardian?: Guardian | null
+  visitDate: IsoDate
   finalRx: FinalRefraction
   lensType: LensType
+  lensTypeNote?: string
   instructions: string
-  tokenId: string
-  expiresAt: Date
+  /** Cố ý không in — có mặt để test khẳng định builder bỏ qua. */
+  internalDoctorNote?: string
+  tokenId?: string | null
+  expiresAt?: Date | null
+  qrSvg?: string | null
 }
 
-function buildTable(data: GlassesRxPrintData): string {
-  const rx = data.finalRx
-  const visibility = lensFieldVisibility(data.lensType)
+export type PrintSection =
+  | { type: 'medical'; data: MedicalRecordPrintData }
+  | { type: 'prescription'; data: PrescriptionPrintData }
+  | { type: 'glasses'; data: GlassesRxPrintData }
+
+const PRINT_STYLE = `
+  @page { size: A4; margin: ${PRINT_PAGE.marginMm}mm; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    color: #0f172a;
+    font-family: "Times New Roman", "Liberation Serif", "DejaVu Serif", serif;
+    font-size: 13px;
+    line-height: 1.38;
+    background: #f8fafc;
+  }
+  .toolbar {
+    position: sticky; top: 0; z-index: 2;
+    display: flex; justify-content: center; gap: 8px;
+    padding: 10px; background: #e2e8f0; border-bottom: 1px solid #cbd5e1;
+  }
+  .toolbar button {
+    font: 600 14px/1.2 system-ui, sans-serif;
+    padding: 9px 18px; border: 0; border-radius: 8px;
+    background: #0f766e; color: #fff; cursor: pointer;
+  }
+  .sheet { width: 186mm; margin: 0 auto; padding: 8mm 0; }
+  .clinic { text-align: center; border-bottom: 1.5px solid #0f172a; padding-bottom: 6px; }
+  .clinic h1 { font-size: 18px; margin: 0; letter-spacing: .04em; text-transform: uppercase; }
+  .clinic p { margin: 2px 0 0; font-size: 12px; }
+  h2 { text-align: center; font-size: 20px; margin: 14px 0 2px; letter-spacing: .08em; }
+  .visit { text-align: center; font-size: 12px; margin: 0 0 10px; }
+  .patient { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 16px; font-size: 13px; margin: 8px 0; }
+  .patient span b { display: inline-block; min-width: 84px; }
+  .guardian { margin: 2px 0 8px; font-size: 12.5px; }
+  .meta { margin: 2px 0 6px; font-size: 13px; }
+  section { margin-top: 10px; }
+  section h3 { font-size: 14px; margin: 0 0 4px; padding-bottom: 2px; border-bottom: 1px solid #cbd5e1; }
+  section p { margin: 3px 0; }
+  .prewrap { white-space: pre-wrap; }
+  .muted { color: #475569; }
+  table.rx, table.exam, table.rx-list { width: 100%; border-collapse: collapse; margin-top: 5px; }
+  table.rx th, table.rx td,
+  table.exam th, table.exam td,
+  table.rx-list th, table.rx-list td {
+    border: 1px solid #334155; padding: 5px 7px; text-align: center; font-size: 12.5px;
+  }
+  table.rx th, table.exam th, table.rx-list th { background: #f1f5f9; font-weight: 700; }
+  table.rx td.label, table.exam td.label, table.rx-list td.label { text-align: left; font-weight: 600; }
+  table.rx-list td.left { text-align: left; }
+  .sub { display: block; font-size: 11.5px; color: #475569; font-weight: 400; }
+  .lens { margin-top: 8px; font-size: 13.5px; }
+  .instructions { margin-top: 8px; font-size: 13px; min-height: 28px; white-space: pre-wrap; }
+  .footer { margin-top: 16px; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .qr { text-align: center; max-width: 56mm; }
+  .qr svg { width: 34mm; height: 34mm; }
+  .qr-note { font-size: 10.5px; margin: 3px 0 0; }
+  .portal-qr { margin-left: 0; text-align: left; }
+  .portal-qr .qr-note { font-size: 11px; }
+  .sign { text-align: center; min-width: 62mm; margin-left: auto; }
+  .sign .role { font-size: 12px; margin: 0; }
+  .sign .name { margin-top: 42px; font-weight: 700; }
+  .legal { margin-top: 10px; font-size: 10.5px; color: #475569; }
+  .page-break { break-after: page; page-break-after: always; }
+  .page-break:last-child { break-after: auto; page-break-after: auto; }
+  @media print {
+    body { background: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .toolbar, .no-print { display: none !important; }
+    .sheet { width: auto; margin: 0; padding: 0; }
+    section, tr, .patient, .footer, .sign, .qr { break-inside: avoid; page-break-inside: avoid; }
+    h2, h3 { break-after: avoid; page-break-after: avoid; }
+  }
+`
+
+function clinicHeader(clinic: ClinicInfo | null): string {
+  const title = clinic?.name || 'PHÒNG KHÁM MẮT CẦU VỒNG'
+  const address = trimText(clinic?.address)
+  const phone = trimText(clinic?.phone)
+  const hours = trimText(clinic?.hours)
+  const contact = [phone ? `ĐT: ${phone}` : '', hours].filter(Boolean).join(' · ')
+  return `<header class="clinic">
+    <h1>${escapeHtml(title)}</h1>
+    ${address ? `<p>${escapeHtml(address)}</p>` : ''}
+    ${contact ? `<p>${escapeHtml(contact)}</p>` : ''}
+  </header>`
+}
+
+function genderLabel(value: Gender | undefined): string {
+  if (value === 'M') return 'Nam'
+  if (value === 'F') return 'Nữ'
+  if (value === 'O') return 'Khác'
+  return '—'
+}
+
+/** Khối định danh: PII liên hệ chỉ in ở mode 'clinic'. */
+function patientBlock(patient: PrintPatient, mode: PrintMode): string {
+  const rows = [
+    `<span><b>Họ tên:</b> ${escapeHtml(patient.fullName)}</span>`,
+    `<span><b>Mã BN:</b> ${escapeHtml(patient.patientCode)}</span>`,
+    `<span><b>Ngày sinh:</b> ${escapeHtml(formatPrintDate(patient.dob))}</span>`,
+    `<span><b>Giới tính:</b> ${genderLabel(patient.gender)}</span>`,
+  ]
+  if (mode === 'clinic') {
+    const phone = trimText(patient.phone)
+    const secondaryPhone = trimText(patient.secondaryPhone)
+    const nationalId = trimText(patient.nationalId)
+    const address = trimText(patient.address)
+    if (phone) rows.push(`<span><b>SĐT:</b> ${escapeHtml(phone)}</span>`)
+    if (secondaryPhone) {
+      rows.push(`<span><b>SĐT phụ:</b> ${escapeHtml(secondaryPhone)}</span>`)
+    }
+    if (nationalId) {
+      rows.push(`<span><b>CCCD/Định danh:</b> ${escapeHtml(nationalId)}</span>`)
+    }
+    if (address) {
+      rows.push(`<span style="grid-column:1/-1"><b>Địa chỉ:</b> ${escapeHtml(address)}</span>`)
+    }
+  }
+  let guardianLine = ''
+  if (mode === 'clinic' && patient.guardian) {
+    const g = patient.guardian
+    const parts = [
+      trimText(g.name),
+      trimText(g.relation) ? `(${trimText(g.relation)})` : '',
+      trimText(g.phone) ? `SĐT: ${trimText(g.phone)}` : '',
+      trimText(g.nationalId) ? `CCCD: ${trimText(g.nationalId)}` : '',
+    ].filter(Boolean)
+    if (parts.length > 0) {
+      guardianLine = `<p class="guardian"><b>Người giám hộ:</b> ${escapeHtml(
+        parts.join(' · '),
+      )}</p>`
+    }
+  }
+  const allergy = trimText(patient.allergies)
+  return `<div class="patient">${rows.join('')}</div>${guardianLine}${
+    allergy
+      ? `<p class="meta"><b>Dị ứng:</b> ${escapeHtml(allergy)}</p>`
+      : ''
+  }`
+}
+
+function qrBlock(
+  mode: PrintMode,
+  qrSvg: string | null | undefined,
+  expiresAt: Date | null | undefined,
+): string {
+  if (mode === 'portal') {
+    return `<div class="qr portal-qr"><p class="qr-note">Bản in từ Cổng tra cứu — Hiệu lực đến ${escapeHtml(
+      formatPrintDate(expiresAt),
+    )}</p></div>`
+  }
+  if (!qrSvg || !expiresAt) return ''
+  return `<div class="qr">${qrSvg}<p class="qr-note">Quét mã để xem bệnh án/đơn kính — Hiệu lực đến ${escapeHtml(
+    formatPrintDate(expiresAt),
+  )}</p></div>`
+}
+
+function signatureBlock(clinic: ClinicInfo | null, role: string): string {
+  const doctor = trimText(clinic?.doctorName)
+  const title = trimText(clinic?.doctorTitle) || role
+  return `<div class="sign">
+    <p class="role">${escapeHtml(title)}</p>
+    <p class="name">${escapeHtml(doctor || '..............................')}</p>
+  </div>`
+}
+
+function footerBlock(
+  data: {
+    mode: PrintMode
+    clinicInfo: ClinicInfo | null
+    qrSvg?: string | null
+    expiresAt?: Date | null
+  },
+  role: string,
+): string {
+  return `<div class="footer">
+    ${qrBlock(data.mode, data.qrSvg, data.expiresAt)}
+    ${signatureBlock(data.clinicInfo, role)}
+  </div>`
+}
+
+function vaBlock(va: VisualAcuity | null | undefined): string {
+  if (!va) return '<p class="muted">Chưa ghi nhận thị lực.</p>'
+  const bcOd = trimText(va.bcOd)
+  const bcOs = trimText(va.bcOs)
+  return `<p><b>Thị lực (BCVA):</b> OD ${escapeHtml(bcOd || '—')} · OS ${escapeHtml(
+    bcOs || '—',
+  )}</p>`
+}
+
+function iopBlock(iop: IntraocularPressure | null | undefined): string {
+  if (!iop) return ''
+  const od = iop.od === null || iop.od === undefined ? '—' : String(iop.od)
+  const os = iop.os === null || iop.os === undefined ? '—' : String(iop.os)
+  const method = trimText(iop.method)
+  return `<p><b>Nhãn áp:</b> OD ${escapeHtml(od)} mmHg · OS ${escapeHtml(
+    os,
+  )} mmHg${method ? ` (${escapeHtml(method)})` : ''}</p>`
+}
+
+/** Khám thực thể: gộp "Bình thường" nhưng KHÔNG gộp bộ phận bỏ trống. */
+function examBlock(
+  exam: EncounterExam | null | undefined,
+  summary: string | undefined,
+): string {
+  if (!exam) {
+    const text = trimText(summary)
+    return text
+      ? `<p class="prewrap">${escapeHtml(text)}</p>`
+      : '<p class="muted">Chưa ghi nhận khám thực thể.</p>'
+  }
+
+  const rows = EXAM_PARTS.map(({ key, label }) => ({
+    label,
+    od: trimText(exam.od[key]),
+    os: trimText(exam.os[key]),
+  }))
+  const entered = rows.filter((row) => row.od !== '' || row.os !== '')
+  const other = trimText(exam.otherFindings)
+  const abnormal = entered.filter(
+    (row) => !(isNormalFinding(row.od) && isNormalFinding(row.os)),
+  )
+  const normalBoth = rows.filter(
+    (row) => isNormalFinding(row.od) && isNormalFinding(row.os),
+  )
+  const emptyRows = rows.filter((row) => row.od === '' && row.os === '')
+
+  if (entered.length > 0 && abnormal.length === 0 && other === '') {
+    const normalNames = normalBoth.map((row) => row.label).join(', ')
+    const emptyNames = emptyRows.map((row) => row.label).join(', ')
+    return `<p><b>Bình thường:</b> ${escapeHtml(normalNames)}.</p>${
+      emptyNames
+        ? `<p class="muted"><b>Chưa khám:</b> ${escapeHtml(emptyNames)}.</p>`
+        : ''
+    }`
+  }
+
+  const tableRows = abnormal
+    .map(
+      (row) =>
+        `<tr><td class="label">${escapeHtml(row.label)}</td><td>${escapeHtml(
+          row.od || '—',
+        )}</td><td>${escapeHtml(row.os || '—')}</td></tr>`,
+    )
+    .join('')
+  const table = abnormal.length
+    ? `<table class="exam"><thead><tr><th>Bộ phận</th><th>OD</th><th>OS</th></tr></thead><tbody>${tableRows}</tbody></table>`
+    : ''
+  const normalLine = normalBoth.length
+    ? `<p><b>Các bộ phận bình thường cả 2 mắt:</b> ${escapeHtml(
+        normalBoth.map((row) => row.label).join(', '),
+      )}.</p>`
+    : ''
+  const emptyLine = emptyRows.length
+    ? `<p class="muted"><b>Chưa khám:</b> ${escapeHtml(
+        emptyRows.map((row) => row.label).join(', '),
+      )}.</p>`
+    : ''
+  const otherLine = other
+    ? `<p class="prewrap"><b>Phát hiện khác:</b> ${escapeHtml(other)}</p>`
+    : ''
+  const orPlaceholder = (body: string) =>
+    body || '<p class="muted">Chưa ghi nhận.</p>'
+  return orPlaceholder(table + normalLine + emptyLine + otherLine)
+}
+
+function diagnosisBlock(diagnoses: Diagnosis[]): string {
+  const list = diagnoses.filter((item) => trimText(item.name) !== '')
+  if (list.length === 0) {
+    return '<p class="muted">Không ghi chẩn đoán.</p>'
+  }
+  return `<ul>${list
+    .map(
+      (item) =>
+        `<li>${escapeHtml(item.name)}${
+          item.eye !== 'OU' ? ` (${escapeHtml(item.eye)})` : ''
+        }${trimText(item.code) ? ` — ${escapeHtml(item.code)}` : ''}</li>`,
+    )
+    .join('')}</ul>`
+}
+
+function rxSummaryBlock(
+  glasses: MedicalRecordPrintData['glassesRx'],
+): string {
+  if (!glasses) return ''
+  const rx = glasses.finalRx
+  const eye = (item: FinalRefraction['od']) =>
+    `SPH ${fmt(item.sph, true)} / CYL ${fmt(item.cyl, true)} / AXIS ${fmt(item.axis)}`
+  const lens = glasses.lensType
+    ? LENS_TYPE_LABELS[glasses.lensType] ?? glasses.lensType
+    : ''
+  return `<section>
+    <h3>Đơn kính (tóm tắt)</h3>
+    <p>OD ${escapeHtml(eye(rx.od))} · OS ${escapeHtml(eye(rx.os))}</p>
+    <p><b>Thị lực sau kính:</b> OD ${escapeHtml(
+      trimText(rx.vaOd) || '—',
+    )} · OS ${escapeHtml(trimText(rx.vaOs) || '—')}</p>
+    ${
+      lens
+        ? `<p><b>Loại tròng:</b> ${escapeHtml(lens)}${
+            trimText(glasses.lensTypeNote)
+              ? ` — ${escapeHtml(trimText(glasses.lensTypeNote))}`
+              : ''
+          }</p>`
+        : ''
+    }
+    ${
+      trimText(glasses.instructions)
+        ? `<p class="prewrap"><b>Hướng dẫn:</b> ${escapeHtml(
+            trimText(glasses.instructions),
+          )}</p>`
+        : ''
+    }
+  </section>`
+}
+
+function rxItemsSummaryBlock(
+  prescription: MedicalRecordPrintData['prescription'],
+): string {
+  const items = (prescription?.items ?? []).filter(
+    (item) => trimText(item.name) !== '',
+  )
+  if (items.length === 0) return ''
+  return `<section>
+    <h3>Đơn thuốc (tóm tắt)</h3>
+    <ul>${items
+      .map((item) => {
+        const dose = [trimText(item.dosage), trimText(item.frequency)]
+          .filter(Boolean)
+          .join(', ')
+        return `<li><b>${escapeHtml(item.name)}</b> — ${escapeHtml(
+          routeLabel(item.eye),
+        )}${dose ? `: ${escapeHtml(dose)}` : ''}${
+          item.durationDays > 0
+            ? `, ${escapeHtml(String(item.durationDays))} ngày`
+            : ''
+        }</li>`
+      })
+      .join('')}</ul>
+  </section>`
+}
+
+function wrapDocument(title: string, body: string): string {
+  return `<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>${escapeHtml(title)}</title>
+<style>${PRINT_STYLE}</style>
+</head>
+<body>
+  <div class="toolbar no-print">
+    <button type="button" onclick="window.print()">In / Lưu PDF</button>
+  </div>
+  <div class="sheet">
+${body}
+  </div>
+  <script>
+    window.addEventListener('load', function () {
+      window.setTimeout(function () { window.print() }, 250)
+    })
+  </script>
+</body>
+</html>`
+}
+
+function renderMedicalRecord(data: MedicalRecordPrintData): string {
+  const treatment = trimText(data.treatmentPlan)
+  const hpi = trimText(data.hpi)
+  const history = trimText(data.history)
+  const followUpNote = trimText(data.followUpNote)
+  return `${clinicHeader(data.clinicInfo)}
+    <h2>BỆNH ÁN</h2>
+    <p class="visit">Ngày khám: ${escapeHtml(
+      formatPrintDate(data.visitDate),
+    )} · Mã lượt: ${escapeHtml(data.encounterCode)}</p>
+    ${patientBlock(data.patient, data.mode)}
+    <section>
+      <h3>Lý do khám</h3>
+      <p class="prewrap">${escapeHtml(
+        trimText(data.chiefComplaint) || '—',
+      )}</p>
+      ${hpi ? `<p class="prewrap"><b>Bệnh sử:</b> ${escapeHtml(hpi)}</p>` : ''}
+      ${
+        history
+          ? `<p class="prewrap"><b>Tiền sử:</b> ${escapeHtml(history)}</p>`
+          : ''
+      }
+    </section>
+    <section>
+      <h3>Thị lực &amp; Nhãn áp</h3>
+      ${vaBlock(data.va)}
+      ${iopBlock(data.iop)}
+    </section>
+    <section>
+      <h3>Khám lâm sàng</h3>
+      ${examBlock(data.exam, data.examSummary)}
+    </section>
+    <section>
+      <h3>Chẩn đoán</h3>
+      ${diagnosisBlock(data.diagnoses)}
+    </section>
+    ${rxSummaryBlock(data.glassesRx)}
+    ${rxItemsSummaryBlock(data.prescription)}
+    ${
+      treatment
+        ? `<section><h3>Hướng xử trí &amp; Tư vấn</h3><p class="prewrap">${escapeHtml(
+            treatment,
+          )}</p></section>`
+        : ''
+    }
+    <section>
+      <h3>Hẹn tái khám</h3>
+      <p><b>Ngày hẹn:</b> ${escapeHtml(
+        formatPrintDate(data.followUpDate),
+      )}</p>
+      ${
+        followUpNote
+          ? `<p class="prewrap"><b>Ghi chú:</b> ${escapeHtml(followUpNote)}</p>`
+          : ''
+      }
+    </section>
+    ${footerBlock(data, 'Bác sĩ điều trị')}`
+}
+
+function renderPrescription(data: PrescriptionPrintData): string {
+  const ageMonths =
+    data.patientAgeMonths ??
+    ageMonthsAt(data.patient.dob, data.visitDate)
+  const isChild = ageMonths !== null && ageMonths < 72
+  const showWeight = isChild || data.weightKg !== null && data.weightKg !== undefined
+  const weightLine = showWeight
+    ? `<p class="meta"><b>Cân nặng:</b> ${escapeHtml(
+        formatWeightKg(data.weightKg),
+      )}</p>`
+    : ''
+  const items = data.items.filter((item) => trimText(item.name) !== '')
+  const rows = items
+    .map(
+      (item, index) => `<tr>
+        <td>${index + 1}</td>
+        <td class="left"><b>${escapeHtml(item.name)}</b>${
+          trimText(item.activeIngredient)
+            ? `<span class="sub">${escapeHtml(trimText(item.activeIngredient))}</span>`
+            : ''
+        }${
+          trimText(item.instruction)
+            ? `<span class="sub">Cách dùng: ${escapeHtml(
+                trimText(item.instruction),
+              )}</span>`
+            : ''
+        }</td>
+        <td>${escapeHtml(routeLabel(item.eye))}</td>
+        <td>${escapeHtml(trimText(item.dosage) || '—')}</td>
+        <td>${escapeHtml(trimText(item.frequency) || '—')}</td>
+        <td>${item.durationDays > 0 ? escapeHtml(String(item.durationDays)) : '—'}</td>
+        <td>${escapeHtml(String(item.quantity))} ${escapeHtml(
+          trimText(item.unit),
+        )}</td>
+      </tr>`,
+    )
+    .join('')
+  const table = items.length
+    ? `<table class="rx-list">
+        <thead><tr><th>STT</th><th>Thuốc</th><th>Đường dùng</th><th>Liều dùng</th><th>Tần suất</th><th>Số ngày</th><th>Số lượng</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>`
+    : '<p class="muted">Đơn thuốc chưa có thuốc nào.</p>'
+  const advice = trimText(data.generalAdvice)
+  return `${clinicHeader(data.clinicInfo)}
+    <h2>ĐƠN THUỐC</h2>
+    <p class="visit">Ngày kê: ${escapeHtml(
+      formatPrintDate(data.visitDate),
+    )} · Mã lượt: ${escapeHtml(data.encounterCode)}</p>
+    ${patientBlock(data.patient, data.mode)}
+    ${weightLine}
+    ${table}
+    ${
+      advice
+        ? `<section><h3>Lời dặn chung</h3><p class="prewrap">${escapeHtml(
+            advice,
+          )}</p></section>`
+        : ''
+    }
+    ${footerBlock(data, 'Bác sĩ kê đơn')}
+    <p class="legal">Đơn thuốc chỉ dùng cho lần khám này. Dùng thuốc đúng liều, đúng đường dùng; tái khám nếu bất thường.</p>`
+}
+
+function glassesTable(rx: FinalRefraction, lensType: LensType): string {
+  const visibility = lensFieldVisibility(lensType)
   const rows: Array<[string, string, string]> = [
     ['Cầu (SPH)', fmt(rx.od.sph, true), fmt(rx.os.sph, true)],
     ['Trụ (CYL)', fmt(rx.od.cyl, true), fmt(rx.os.cyl, true)],
@@ -111,12 +758,8 @@ function buildTable(data: GlassesRxPrintData): string {
   if (visibility.pd === 'both') {
     rows.push(['PD gần (mm)', fmt(rx.pdNear), fmt(rx.pdNear)])
   }
-  if (rx.prism?.od || rx.prism?.os) {
-    rows.push([
-      'Lăng kính (Prism)',
-      fmtPrism(rx.prism?.od),
-      fmtPrism(rx.prism?.os),
-    ])
+  if (rx.prism?.od != null || rx.prism?.os != null) {
+    rows.push(['Lăng kính', fmtPrism(rx.prism?.od), fmtPrism(rx.prism?.os)])
   }
   rows.push(['Thị lực (VA)', rx.vaOd || '—', rx.vaOs || '—'])
 
@@ -128,109 +771,136 @@ function buildTable(data: GlassesRxPrintData): string {
         )}</td><td>${escapeHtml(os)}</td></tr>`,
     )
     .join('')
-
   return `<table class="rx"><thead><tr><th></th><th>OD (mắt phải)</th><th>OS (mắt trái)</th></tr></thead><tbody>${body}</tbody></table>`
 }
 
-function buildHtml(data: GlassesRxPrintData, qrSvg: string): string {
-  const clinic = data.clinicInfo
-  const title = clinic?.name || 'PHÒNG KHÁM MẮT CẦU VỒNG'
-  const address = clinic?.address || ''
-  const phone = clinic?.phone || ''
-  const doctor = clinic?.doctorName || ''
-  const qrBlock = `<div class="qr">${qrSvg}<p class="qr-note">Quét mã để xem bệnh án/đơn kính — Hiệu lực đến ${formatVietnamDate(
-    data.expiresAt,
-  )}</p></div>`
-
-  return `<!doctype html>
-<html lang="vi">
-<head>
-<meta charset="utf-8" />
-<title>Đơn kính — ${escapeHtml(data.patientName)}</title>
-<style>
-  @page { size: A4; margin: ${PRINT_PAGE.marginMm}mm; }
-  * { box-sizing: border-box; }
-  body { margin: 0; color: #0f172a; font-family: "Times New Roman", "DejaVu Serif", serif; font-size: 13px; line-height: 1.35; }
-  .sheet { width: 186mm; margin: 0 auto; }
-  .clinic { text-align: center; border-bottom: 1.5px solid #0f172a; padding-bottom: 6px; }
-  .clinic h1 { font-size: 18px; margin: 0; letter-spacing: .04em; text-transform: uppercase; }
-  .clinic p { margin: 2px 0 0; font-size: 12px; }
-  h2 { text-align: center; font-size: 20px; margin: 14px 0 2px; letter-spacing: .08em; }
-  .visit { text-align: center; font-size: 12px; margin-bottom: 12px; }
-  .patient { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 16px; font-size: 13px; margin-bottom: 10px; }
-  .patient span b { display: inline-block; min-width: 78px; }
-  table.rx { width: 100%; border-collapse: collapse; margin-top: 6px; }
-  table.rx th, table.rx td { border: 1px solid #334155; padding: 5px 7px; text-align: center; font-size: 13px; }
-  table.rx th { background: #f1f5f9; font-weight: 700; }
-  table.rx td.label { text-align: left; font-weight: 600; }
-  .lens { margin-top: 10px; font-size: 14px; }
-  .instructions { margin-top: 8px; font-size: 13px; min-height: 34px; white-space: pre-wrap; }
-  .footer { margin-top: 16px; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-  .qr { text-align: center; max-width: 52mm; }
-  .qr svg { width: 34mm; height: 34mm; }
-  .qr-note { font-size: 10.5px; margin: 3px 0 0; }
-  .sign { text-align: center; min-width: 62mm; }
-  .sign .role { font-size: 12px; }
-  .sign .name { margin-top: 42px; font-weight: 700; }
-  .muted { color: #475569; }
-  @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } .sheet { width: auto; } }
-</style>
-</head>
-<body>
-  <div class="sheet">
-    <header class="clinic">
-      <h1>${escapeHtml(title)}</h1>
-      ${address ? `<p>${escapeHtml(address)}</p>` : ''}
-      ${phone ? `<p>ĐT: ${escapeHtml(phone)}</p>` : ''}
-    </header>
+function renderGlassesRx(data: GlassesRxPrintData): string {
+  const lens = LENS_TYPE_LABELS[data.lensType] ?? data.lensType
+  return `${clinicHeader(data.clinicInfo)}
     <h2>ĐƠN KÍNH</h2>
-    <p class="visit">Ngày khám: ${escapeHtml(data.visitDate)}</p>
-    <div class="patient">
-      <span><b>Họ tên:</b> ${escapeHtml(data.patientName)}</span>
-      <span><b>Mã BN:</b> ${escapeHtml(data.patientCode)}</span>
-      <span><b>Ngày sinh:</b> ${escapeHtml(data.dob)}</span>
-      <span><b>SĐT:</b> ${escapeHtml(data.phone)}</span>
-    </div>
-    ${buildTable(data)}
-    <p class="lens"><b>Loại tròng:</b> ${escapeHtml(
-      LENS_TYPE_LABELS[data.lensType] ?? data.lensType,
-    )}</p>
+    <p class="visit">Ngày khám: ${escapeHtml(formatPrintDate(data.visitDate))}</p>
+    ${patientBlock(
+      {
+        fullName: data.patientName,
+        patientCode: data.patientCode,
+        dob: data.dob,
+        gender: data.gender,
+        phone: data.phone,
+        secondaryPhone: data.secondaryPhone,
+        nationalId: data.nationalId,
+        address: data.address,
+        guardian: data.guardian,
+      },
+      data.mode,
+    )}
+    ${glassesTable(data.finalRx, data.lensType)}
+    <p class="lens"><b>Loại tròng:</b> ${escapeHtml(lens)}${
+      trimText(data.lensTypeNote)
+        ? ` — ${escapeHtml(trimText(data.lensTypeNote))}`
+        : ''
+    }</p>
     <div class="instructions"><b>Hướng dẫn sử dụng kính:</b> ${
-      data.instructions ? escapeHtml(data.instructions) : '—'
+      trimText(data.instructions)
+        ? escapeHtml(trimText(data.instructions))
+        : '—'
     }</div>
-    <div class="footer">
-      ${qrBlock}
-      <div class="sign">
-        <p class="role">Bác sĩ khám</p>
-        <p class="name">${escapeHtml(doctor || '..............................')}</p>
-      </div>
-    </div>
-    <p class="muted" style="margin-top:10px;font-size:10.5px">
-      Đơn kính chỉ dùng để cắt kính; không thay thế đơn thuốc. Vui lòng tái khám đúng hẹn.
-    </p>
-  </div>
-</body>
-</html>`
+    ${footerBlock(data, 'Bác sĩ khám')}
+    <p class="legal">Đơn kính chỉ dùng để cắt kính; không thay thế đơn thuốc. Vui lòng tái khám đúng hẹn.</p>`
 }
 
-/**
- * Mở khung in A4 của trình duyệt với đơn kính. QR (bắt buộc online) được sinh
- * local từ tokenId. Trả về false nếu trình duyệt chặn popup.
- */
-export async function printGlassesRx(
-  data: GlassesRxPrintData,
-): Promise<boolean> {
-  const qrSvg = await renderQrSvg(buildLookupUrl(data.tokenId))
-  const html = buildHtml(data, qrSvg)
+/** HTML đơn kính (thuần, test không cần trình duyệt). */
+export function buildGlassesRxHtml(data: GlassesRxPrintData): string {
+  return wrapDocument(`Đơn kính — ${data.patientName}`, renderGlassesRx(data))
+}
+
+/** HTML bệnh án (thuần, test không cần trình duyệt). */
+export function buildMedicalRecordHtml(data: MedicalRecordPrintData): string {
+  return wrapDocument(`Bệnh án — ${data.patient.fullName}`, renderMedicalRecord(data))
+}
+
+/** HTML đơn thuốc (thuần, test không cần trình duyệt). */
+export function buildPrescriptionHtml(data: PrescriptionPrintData): string {
+  return wrapDocument(
+    `Đơn thuốc — ${data.patient.fullName}`,
+    renderPrescription(data),
+  )
+}
+
+/** Gộp nhiều tờ A4 vào một lần in (dùng cho Cổng tra cứu). */
+export function buildSectionsHtml(sections: PrintSection[], title: string): string {
+  const body = sections
+    .map((section) => {
+      if (section.type === 'medical') return renderMedicalRecord(section.data)
+      if (section.type === 'prescription') {
+        return renderPrescription(section.data)
+      }
+      return renderGlassesRx(section.data)
+    })
+    .join('<div class="page-break"></div>')
+  return wrapDocument(title, body)
+}
+
+async function maybeQr(data: {
+  mode: PrintMode
+  tokenId?: string | null
+  qrSvg?: string | null
+}): Promise<string | null> {
+  if (data.mode !== 'clinic' || !data.tokenId) return null
+  if (data.qrSvg) return data.qrSvg
+  return renderQrSvg(buildLookupUrl(data.tokenId))
+}
+
+function openPrintWindow(html: string): boolean {
+  if (typeof window === 'undefined') return false
   const win = window.open('', '_blank', 'width=920,height=1200')
   if (!win) return false
   win.document.open()
   win.document.write(html)
   win.document.close()
   win.focus()
-  // Đợi SVG/CSS vào DOM rồi mới mở hộp thoại in.
   win.setTimeout(() => {
     win.print()
-  }, 250)
+  }, 300)
   return true
+}
+
+/** In bệnh án A4. */
+export async function printMedicalRecord(
+  data: MedicalRecordPrintData,
+): Promise<boolean> {
+  const qrSvg = await maybeQr(data)
+  return openPrintWindow(
+    buildMedicalRecordHtml({ ...data, qrSvg: qrSvg ?? undefined }),
+  )
+}
+
+/** In đơn thuốc A4. */
+export async function printPrescription(
+  data: PrescriptionPrintData,
+): Promise<boolean> {
+  const qrSvg = await maybeQr(data)
+  return openPrintWindow(
+    buildPrescriptionHtml({ ...data, qrSvg: qrSvg ?? undefined }),
+  )
+}
+
+/**
+ * In đơn kính A4. QR (bắt buộc online) sinh local từ tokenId; portal không QR.
+ * Trả về false nếu trình duyệt chặn popup.
+ */
+export async function printGlassesRx(
+  data: GlassesRxPrintData,
+): Promise<boolean> {
+  const qrSvg = await maybeQr(data)
+  return openPrintWindow(
+    buildGlassesRxHtml({ ...data, qrSvg: qrSvg ?? undefined }),
+  )
+}
+
+/** In gộp nhiều tờ (portal in cả bệnh án + đơn kính + đơn thuốc 1 lần). */
+export async function printSections(
+  sections: PrintSection[],
+  title = 'Hồ sơ lượt khám',
+): Promise<boolean> {
+  return openPrintWindow(buildSectionsHtml(sections, title))
 }

@@ -1,15 +1,24 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router'
 import {
+  getClinicInfo,
   getShareToken,
   type ShareTokenLookupResult,
 } from '../core/repositories'
+import {
+  printSections,
+  type GlassesRxPrintData,
+  type PrescriptionPrintData,
+  type PrintPatient,
+  type PrintSection,
+} from '../core/printEngine'
 import {
   LOOKUP_MESSAGES,
   parseLookupToken,
 } from '../core/lookup/tokenStatus'
 import { LENS_TYPE_LABELS } from '../core/validators/refraction'
 import type {
+  ClinicInfo,
   FinalRefraction,
   ShareTokenHistoryItem,
   ShareTokenPayload,
@@ -52,6 +61,89 @@ function rxSummary(rx: FinalRefraction | null | undefined): string {
   const eye = (item: FinalRefraction['od']) =>
     `SPH ${fmtNumber(item.sph, true)} / CYL ${fmtNumber(item.cyl, true)} / AXIS ${fmtNumber(item.axis)}`
   return `OD ${eye(rx.od)} · OS ${eye(rx.os)}`
+}
+
+/** Dựng 3 tờ A4 cho Cổng tra cứu — mode 'portal' tự ẩn toàn bộ PII liên hệ. */
+function buildPortalSections(
+  clinicInfo: ClinicInfo | null,
+  payload: ShareTokenPayload,
+  expiresAt: Date,
+): PrintSection[] {
+  const encounter = payload.encounter
+  const patient: PrintPatient = {
+    fullName: payload.patient.fullName,
+    patientCode: payload.patient.patientCode,
+    dob: payload.patient.dob,
+    gender: payload.patient.gender,
+  }
+  const items = encounter.prescriptionItems ?? []
+  const finalRx = encounter.finalRx
+  const sections: PrintSection[] = [
+    {
+      type: 'medical',
+      data: {
+        mode: 'portal',
+        clinicInfo,
+        patient,
+        encounterCode: encounter.encounterCode,
+        visitDate: encounter.visitDate,
+        chiefComplaint: encounter.chiefComplaint,
+        va: encounter.va ?? null,
+        iop: encounter.iop ?? null,
+        examSummary: encounter.examSummary,
+        diagnoses: encounter.diagnoses ?? [],
+        treatmentPlan: encounter.treatmentPlan,
+        weightKg: encounter.weightKg ?? null,
+        followUpDate: encounter.followUpDate ?? null,
+        followUpNote: encounter.followUpNote ?? '',
+        prescription:
+          items.length > 0
+            ? { items, generalAdvice: encounter.generalAdvice ?? '' }
+            : null,
+        glassesRx: finalRx
+          ? {
+              finalRx,
+              lensType: encounter.lensType ?? null,
+              lensTypeNote: encounter.lensTypeNote ?? '',
+              instructions: encounter.instructions ?? '',
+            }
+          : null,
+        expiresAt,
+      },
+    },
+  ]
+  if (items.length > 0) {
+    const prescription: PrescriptionPrintData = {
+      mode: 'portal',
+      clinicInfo,
+      patient,
+      encounterCode: encounter.encounterCode,
+      visitDate: encounter.visitDate,
+      weightKg: encounter.weightKg ?? null,
+      items,
+      generalAdvice: encounter.generalAdvice ?? '',
+      expiresAt,
+    }
+    sections.push({ type: 'prescription', data: prescription })
+  }
+  if (finalRx) {
+    const glasses: GlassesRxPrintData = {
+      mode: 'portal',
+      clinicInfo,
+      patientName: payload.patient.fullName,
+      patientCode: payload.patient.patientCode,
+      dob: payload.patient.dob,
+      gender: payload.patient.gender,
+      visitDate: encounter.visitDate,
+      finalRx,
+      lensType: encounter.lensType ?? 'SV_Glasses',
+      lensTypeNote: encounter.lensTypeNote ?? '',
+      instructions: encounter.instructions ?? '',
+      expiresAt,
+    }
+    sections.push({ type: 'glasses', data: glasses })
+  }
+  return sections
 }
 
 function Card({
@@ -147,11 +239,17 @@ function LookupRecord({
   expiresAt,
   payload,
   online,
+  printing,
+  printError,
+  onPrint,
 }: {
   tokenId: string
   expiresAt: Date
   payload: ShareTokenPayload
   online: boolean
+  printing: boolean
+  printError: string | null
+  onPrint: () => void
 }) {
   const encounter = payload.encounter
   const finalRx = encounter.finalRx
@@ -182,14 +280,20 @@ function LookupRecord({
           </span>
           <button
             type="button"
-            onClick={() => window.print()}
-            disabled={!online}
+            onClick={onPrint}
+            disabled={!online || printing}
             className="rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300"
           >
-            In / Lưu PDF
+            {printing ? 'Đang chuẩn bị…' : 'In / Lưu PDF'}
           </button>
         </div>
       </div>
+
+      {printError && (
+        <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">
+          {printError}
+        </p>
+      )}
 
       <p className="text-xs text-slate-500">
         Mã tra cứu: <span className="font-mono">{tokenId.slice(0, 12)}…</span>
@@ -377,6 +481,23 @@ export function LookupPage() {
   const [online, setOnline] = useState(() =>
     typeof navigator === 'undefined' ? true : navigator.onLine,
   )
+  const [clinicInfo, setClinicInfo] = useState<ClinicInfo | null>(null)
+  const [printing, setPrinting] = useState(false)
+  const [printError, setPrintError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    getClinicInfo()
+      .then((value) => {
+        if (!cancelled) setClinicInfo(value)
+      })
+      .catch(() => {
+        if (!cancelled) setClinicInfo(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   useEffect(() => {
     function goOnline() {
@@ -439,6 +560,36 @@ export function LookupPage() {
   const result = lookup?.token === token ? lookup.result : null
   const loading = token !== '' && online && result === null
   const active = result?.state === 'active' ? result.token : null
+
+  async function handlePrint() {
+    if (!active) return
+    if (!online) {
+      setPrintError('Cần kết nối mạng để in hồ sơ.')
+      return
+    }
+    setPrintError(null)
+    setPrinting(true)
+    try {
+      const sections = buildPortalSections(
+        clinicInfo,
+        active.payload,
+        active.expiresAt.toDate(),
+      )
+      const opened = await printSections(
+        sections,
+        `Hồ sơ bệnh nhân — ${active.payload.patient.fullName}`,
+      )
+      if (!opened) {
+        setPrintError(
+          'Trình duyệt chặn cửa sổ in. Cho phép popup rồi thử lại.',
+        )
+      }
+    } catch {
+      setPrintError('Không in được hồ sơ. Vui lòng thử lại.')
+    } finally {
+      setPrinting(false)
+    }
+  }
 
   return (
     <section className="space-y-5">
@@ -546,6 +697,9 @@ export function LookupPage() {
                 expiresAt={active.expiresAt.toDate()}
                 payload={active.payload}
                 online={online}
+                printing={printing}
+                printError={printError}
+                onPrint={() => void handlePrint()}
               />
             </div>
           )}
