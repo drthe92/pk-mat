@@ -37,6 +37,9 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Unit tests (validators)
+        run: npm run test:unit
+
       - name: Pre-download Firestore Emulator
         run: npx firebase setup:emulators:firestore
 

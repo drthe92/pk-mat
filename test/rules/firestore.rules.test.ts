@@ -616,3 +616,110 @@ describe('clinical records', () => {
     )
   })
 })
+
+describe('đặt lịch: ngày nghỉ, hết chỗ, quá giờ, counter', () => {
+  function overrideData(overrides: Record<string, unknown> = {}) {
+    return {
+      isClosed: false,
+      closedSlots: [],
+      customSlots: null,
+      maxPatientsPerSlot: null,
+      reason: null,
+      updatedAt: Timestamp.now(),
+      updatedBy: STAFF_UID,
+      ...overrides,
+    }
+  }
+
+  function bookingBatch(
+    appointmentId: string,
+    counterValue: number,
+    overrides: Record<string, unknown> = {},
+  ) {
+    const db = anonDb()
+    const batch = writeBatch(db)
+    batch.set(
+      doc(db, 'appointments', appointmentId),
+      appointmentData({ bookedByUid: ANON_UID, ...overrides }),
+    )
+    batch.set(
+      doc(db, 'slot_counters', slotId),
+      counterData(counterValue, appointmentId),
+    )
+    return batch
+  }
+
+  async function seedOverride(overrides: Record<string, unknown> = {}) {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), 'schedule_overrides', slotDate),
+        overrideData(overrides),
+      )
+    })
+  }
+
+  it('đặt vào ngày isClosed = true bị chặn', async () => {
+    await seedOverride({ isClosed: true, reason: 'Phòng khám nghỉ lễ' })
+
+    await assertFails(bookingBatch('appt-closed-day', 1).commit())
+  })
+
+  it('đặt slot nằm trong closedSlots bị chặn', async () => {
+    await seedOverride({ closedSlots: [slotTime] })
+
+    await assertFails(bookingBatch('appt-closed-slot', 1).commit())
+  })
+
+  it('đặt slot thứ 4 khi counter đã đủ 3 bị chặn', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), 'slot_counters', slotId),
+        counterData(3, 'appt-old-1'),
+      )
+    })
+
+    await assertFails(bookingBatch('appt-fourth-new', 4).commit())
+  })
+
+  it('đặt slot đã qua giờ bị chặn', async () => {
+    await assertFails(
+      bookingBatch('appt-past-slot', 1, {
+        slotStartAt: Timestamp.fromMillis(Date.now() - 60 * 60 * 1000),
+      }).commit(),
+    )
+  })
+
+  it('anonymous không list được appointments dù đã có lịch', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), 'appointments', 'appt-listed'),
+        appointmentData({ bookedByUid: ANON_UID }),
+      )
+    })
+
+    await assertFails(getDocs(collection(anonDb(), 'appointments')))
+  })
+
+  it('đặt hợp lệ: pass, counter tăng đúng 1 và đọc lại được', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), 'slot_counters', slotId),
+        counterData(1, 'appt-existing'),
+      )
+    })
+
+    await assertSucceeds(bookingBatch('appt-second', 2).commit())
+
+    const counter = await getDoc(
+      doc(
+        testEnv.unauthenticatedContext().firestore(),
+        'slot_counters',
+        slotId,
+      ),
+    )
+    expect(counter.data()?.count).toBe(2)
+    await assertSucceeds(
+      getDoc(doc(anonDb(), 'appointments', 'appt-second')),
+    )
+  })
+})

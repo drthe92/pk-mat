@@ -10,8 +10,9 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "emu": "firebase emulators:start --only firestore,auth --project demo-pk-mat",
-    "test:rules": "firebase emulators:exec --only firestore --project demo-pk-mat \"vitest run\"",
-    "test:rules:run": "vitest run"
+    "test:rules": "firebase emulators:exec --only firestore --project demo-pk-mat \"vitest run test/rules\"",
+    "test:rules:run": "vitest run test/rules",
+    "test:unit": "vitest run test/unit"
   },
   "dependencies": {
     "firebase": "^13.4.0",

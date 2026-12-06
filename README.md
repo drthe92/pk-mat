@@ -4,8 +4,9 @@ Hồ sơ điện tử phòng khám mắt, static SPA: **Vite + TypeScript + Reac
 **Firebase Auth/Firestore (Spark, 0 Cloud Function)**, Tailwind đóng gói lúc build.
 Một bản build chạy được cả GitHub Pages và dell5468 nhờ `base: './'` + HashRouter.
 
-> Đây **chưa phải** hệ thống khám bệnh hoàn chỉnh. Repo mới có app shell,
-> types, Firestore Rules, test Rules và CI. Xem mục "Chưa có" ở cuối.
+> Đây **chưa phải** hệ thống khám bệnh hoàn chỉnh. Repo có app shell,
+> types, Firestore Rules, test Rules và **module Đặt lịch**. Các module
+> tiếp nhận/khám/khúc xạ/in ấn còn là placeholder. Xem mục "Chưa có".
 
 ## Yêu cầu
 
@@ -29,20 +30,52 @@ Không có config thật nào được hard-code hay commit.
 Nếu chưa cài Java, `npm run emu` sẽ báo lỗi; app shell vẫn chạy được nhưng
 không có backend. Ghi rõ trong kết quả kiểm chứng nếu môi trường thiếu Java.
 
+Module Đặt lịch dùng **Anonymous Auth** của Emulator (`:9099`) và Firestore
+(`:8080`). Không cần tạo `clinic_config/schedule`: repository tự dùng khung giờ
+mặc định (T2–T6 18:00–21:00; T7–CN 08:00–11:00 và 14:00–17:00) khi doc chưa
+có. Ngày nghỉ đọc từ `schedule_overrides/{YYYY-MM-DD}` (`isClosed`,
+`closedSlots`).
+
 ## Kiểm tra
 
 ```bash
 npm run lint         # oxlint
 npm run typecheck    # tsc -b
+npm run test:unit    # vitest validators (không cần Java/Emulator)
 npm run test:rules   # firebase emulators:exec + vitest (cần Java)
 npm run build        # typecheck + vite build
 npm run preview      # xem bản build
 ```
 
 Chạy riêng test Rules khi emulator đã bật: `npm run test:rules:run`.
-Test nằm ở `test/rules/*.test.ts`, dùng `@firebase/rules-unit-testing`.
-Hiện có 25 test (gồm 10 test khách tự hủy lịch + giảm `slot_counters`).
+Unit test ở `test/unit/*.test.ts`; Rules test ở `test/rules/*.test.ts` dùng
+`@firebase/rules-unit-testing`.
+Hiện có **22 unit test** (validators + sinh slot) và **31 Rules test** (25 cũ
++ 6 test đặt lịch mới: ngày nghỉ, `closedSlots`, slot thứ 4, quá giờ, anonymous
+list, counter +1).
 CI chạy các bước trên mỗi push `main`: https://github.com/drthe92/pk-mat/actions
+
+## Module Đặt lịch (`/book`)
+
+- Chọn ngày trong **hôm nay..+7 ngày** (date picker + nút nhanh Hôm nay/Ngày
+  mai), lưới slot 30 phút hiển thị còn chỗ `x/3`, đã đầy, nghỉ, đã qua giờ.
+- Form họ tên, SĐT (10 số bắt đầu 0), ngày sinh tùy chọn, ghi chú; bắt buộc
+  tick đồng ý xử lý dữ liệu cá nhân theo **Nghị định 13/2023/NĐ-CP**.
+- Đặt lịch chạy **1 Firestore transaction**: đọc `schedule_overrides/{date}`
+  + `slot_counters`, từ chối ngày nghỉ/slot nghỉ/quá 3/quá giờ/quá 7 ngày,
+  tạo `appointments/{autoId}` và counter `+1` (hoặc tạo mới `count = 1`).
+  Khi slot vừa đầy báo *"Khung giờ vừa đầy, vui lòng chọn giờ khác"*.
+- ID counter bám đúng Rules: `slot_counters/{YYYY-MM-DD_HH:mm}` (có dấu hai
+  chấm), ví dụ `2026-12-08_18:00`.
+- Khách tự hủy trước giờ hẹn: 1 transaction đổi `status` sang `cancelled` và
+  giảm counter đúng 1 kèm `cancelledApptId` (khớp `ownerCancel` +
+  `cancelCounterLinked`).
+- Trang đặt lịch **online-only**: mất mạng hiện "Đặt lịch cần kết nối mạng"
+  và khóa nút đặt; transaction không chạy offline.
+- "Lịch của tôi" chỉ liệt kê lịch của phiên hiện tại. Rules **cấm anonymous
+  `list` appointments**, nên repository lưu ID lịch đã đặt theo UID trong
+  `localStorage` rồi `get` từng document (chủ lịch được `get`), không query
+  toàn bộ collection.
 
 ## Deploy
 
@@ -73,11 +106,12 @@ src/
   components/          AppHeader, EmptyState
   pages/               Dashboard, Book, Clinic, Lookup, NotFound
   core/
-    firebaseClient/    init từ VITE_FIREBASE_*, Emulator khi DEV
-    repositories/      TODO toàn bộ query/transaction Firestore
-    validators/        TODO Zod: VA, SĐT, Rx, giám hộ <72 tháng
+    firebaseClient/    init từ VITE_FIREBASE_*, Emulator khi DEV, Anonymous Auth
+    repositories/      booking: availability + transaction đặt/hủy + lịch phiên
+    validators/        booking: SĐT, tên, ngày ISO, slot 30 phút, cửa sổ 7 ngày
     printEngine/       TODO in A4 client-side + QR local
   types/               schema Firestore (patients, appointments, ...)
+test/unit/             unit test validators/sinh slot (không cần Emulator)
 test/rules/            test Firestore Rules trên Emulator
 firestore.rules        Rules single-operator (Custom Claim staff:true)
 firestore.indexes.json composite indexes
@@ -96,9 +130,9 @@ migrate giữ cả bản ghi test (không làm trong đợt này).
 
 ## Chưa có (cần làm ở bước sau)
 
-- Module nghiệp vụ: đặt lịch (transaction), tiếp nhận, khám, khúc xạ,
-  kê đơn, tra cứu, in PDF/QR.
-- Repositories/validators/printEngine thật; UI form; auth guard; PWA.
+- Module nghiệp vụ: tiếp nhận, khám, khúc xạ, kê đơn, tra cứu, in PDF/QR.
+- Validators còn lại (VA, Rx, giám hộ <72 tháng, ShareToken); printEngine;
+  auth guard; PWA.
 - Migration dữ liệu từ Sheets (giữ cả bản ghi test).
 - Project Firebase `pk-matcauvong-emr` đã tạo (Spark, chưa có web app /
   Firestore DB / billing) và config thật.

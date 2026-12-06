@@ -1,17 +1,15 @@
 /**
- * Repository layer — Phase 1 scaffold, chưa có logic nghiệp vụ.
+ * Repository layer — mọi query/transaction Firestore nằm ở đây; UI không gọi
+ * thẳng SDK.
  *
- * TODO:
- * - patients: findPatientsByPhone / findPatientByCode / upsertPatient
- * - appointments: bookSlot (transaction: slot_counters + appointments)
- *                 cancelAppointment (transaction, giảm counter)
- * - encounters: createWalkInEncounter / listTodayQueue (onSnapshot)
- * - refractions + prescriptions: upsert theo encounterId
- * - medicines: listActiveMedicines (prefetch offline)
- * - shareTokens: createShareToken / revokeShareToken
- * - schedule: getClinicSchedule / getScheduleOverride / setScheduleOverride
+ * Phase 1 hiện có module Đặt lịch (`booking.ts`):
+ * - getWeeklyHours / getAvailability (override + slot_counters)
+ * - bookAppointment (transaction tạo appointment + tăng counter)
+ * - cancelMyAppointment (transaction hủy + giảm counter)
+ * - listMyAppointments (theo phiên, get từng lịch — Rules cấm anonymous list)
  *
- * Nguyên tắc: UI không gọi thẳng Firestore SDK; mọi query/transaction nằm ở đây.
+ * TODO các module sau: patients, encounters, refractions/prescriptions,
+ * medicines, shareTokens, schedule (ghi ngày nghỉ), printEngine.
  */
 
-export {}
+export * from './booking'

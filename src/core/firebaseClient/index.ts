@@ -11,7 +11,9 @@ import { initializeApp, type FirebaseApp } from 'firebase/app'
 import {
   connectAuthEmulator,
   getAuth,
+  signInAnonymously,
   type Auth,
+  type User,
 } from 'firebase/auth'
 import {
   connectFirestoreEmulator,
@@ -120,4 +122,16 @@ export function getFirebaseClient(): FirebaseClient {
     )
   }
   return instance
+}
+
+/**
+ * Đảm bảo có phiên Anonymous Auth (khách đặt lịch không cần tài khoản).
+ * Nếu đã đăng nhập (kể cả staff) thì giữ nguyên phiên hiện tại.
+ */
+export async function ensureAnonymousAuth(): Promise<User> {
+  const { auth } = getFirebaseClient()
+  if (auth.currentUser) return auth.currentUser
+
+  const credential = await signInAnonymously(auth)
+  return credential.user
 }
