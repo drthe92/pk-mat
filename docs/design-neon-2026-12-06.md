@@ -336,6 +336,8 @@ Client (Anonymous Auth + App Check)
 
 ## 7. Offline và realtime
 
+> **LỖI THỜI từ 6/12/2026: hệ thống online-only, mất điện/mất mạng là dừng khám.** Toàn bộ phần offline-tolerant / Firestore persistence / PWA / in offline dưới đây chỉ còn giá trị lịch sử; code hiện tại gỡ persistence, khóa thao tác ghi và nút In khi mất mạng.
+
 ### Mất mạng trong lúc khám — Firestore offline persistence đủ tới đâu?
 - Bật **Firestore Persistent Local Cache (hỗ trợ đa tab)** trong trình duyệt + **PWA Service Worker** (chỉ cache app shell tĩnh để F5 lúc mất mạng không bị trắng trang).
 - **Làm được khi mất mạng tạm thời:**
@@ -564,7 +566,7 @@ Dưới đây là phần **DELTA** cập nhật cho bản thiết kế kiến tr
 
 - **Bỏ nhầm lẫn ở `getBookedList`:** bảng cũ trên gid `116919464` thực chất đọc lịch BS khám và hard-code tối đa 8 dòng (`A1:D9`) → hệ mới tách hẳn 2 màn hình: *Quản lý lịch làm việc/ngày nghỉ* và *Danh sách lịch hẹn theo ngày* (không giới hạn dòng).
 - **Chuẩn hóa Timezone sang `Asia/Ho_Chi_Minh`:** thay vì `Asia/Bangkok` ở Sheet cũ; mọi ngày thuần (`dob`, `scheduledDate`, `overrideDate`) lưu chuỗi `YYYY-MM-DD`, chỉ thời điểm sự kiện mới dùng Firestore `Timestamp`.
-- **Chuyển cơ chế xuất PDF sang phía Client (Browser Print / Client-side PDF + QR local):** thay cho Google Docs template + Drive `ANYONE_WITH_LINK` + `api.qrserver.com` ở thiết kế cũ; giải quyết đồng thời 3 vấn đề: không lộ link Drive vĩnh viễn, không gửi `Encounter_ID` cho bên thứ ba, và **in được cả khi mất mạng**.
+- **Chuyển cơ chế xuất PDF sang phía Client (Browser Print / Client-side PDF + QR local):** thay cho Google Docs template + Drive `ANYONE_WITH_LINK` + `api.qrserver.com` ở thiết kế cũ; giải quyết đồng thời 3 vấn đề: không lộ link Drive vĩnh viễn, không gửi `Encounter_ID` cho bên thứ ba, và **in được cả khi mất mạng**. **[LỖI THỜI 6/12/2026: online-only — mất mạng là dừng khám, không in.]**
 - **Bỏ lưu ngữ cảnh bệnh nhân trong `localStorage`:** thay bằng URL route (`/clinic/encounters/:encounterId`) để không bao giờ mở nhầm BN cũ.
 
 ---
@@ -630,6 +632,8 @@ Dưới đây là phần **DELTA** cập nhật cho bản thiết kế kiến tr
 
 ## 9. Offline khi mất mạng
 
+> **LỖI THỜI từ 6/12/2026: hệ thống online-only, mất điện/mất mạng là dừng khám.** Mục này giữ làm lịch sử so sánh 3 phương án; quyết định hiện hành là Online-only (cột 3), không dùng Firestore Offline Persistence, không hàng đợi ghi offline, không in QR offline.
+
 ### So sánh 3 phương án
 
 | Tiêu chí | 1. Firestore Offline Persistence (+ PWA) | 2. Local-first (IndexedDB tự quản + sync engine) | 3. Online-only |
@@ -662,7 +666,7 @@ Dưới đây là phần **DELTA** cập nhật cho bản thiết kế kiến tr
   - SDK tự đẩy hàng đợi ghi theo thứ tự (FIFO) khi có mạng trở lại; UI hiển thị rõ trạng thái `Online` / `Đang đồng bộ` / `Ngoại tuyến (N thay đổi)`.
   - Với single-operator hầu như không có xung đột. Để tránh ghi đè nếu lỡ sửa trên 2 thiết bị: luôn dùng cập nhật từng trường (`updateDoc` / merge), tách `refractions` và `prescriptions` khỏi `encounters`, bật `persistentMultipleTabManager` để nhiều tab trên cùng 1 máy dùng chung cache nhất quán.
 - **In PDF offline được không?**
-  - **Được 100%** nhờ chuyển sang in phía client (`@media print` / client-side PDF + tạo mã QR cục bộ không gọi API ngoài), in thẳng ra máy in USB/LAN của phòng khám. Nếu đơn in có mã QR tra cứu online: tạo sẵn `lookupToken` ngẫu nhiên 256-bit bằng Web Crypto phía client để gắn vào bản ghi chờ sync (QR sẽ mở được ngay sau khi máy có mạng và đồng bộ xong), hoặc ẩn QR khi in ở trạng thái offline.
+  - **Được 100%** nhờ chuyển sang in phía client (`@media print` / client-side PDF + tạo mã QR cục bộ không gọi API ngoài), in thẳng ra máy in USB/LAN của phòng khám. Nếu đơn in có mã QR tra cứu online: tạo sẵn `lookupToken` ngẫu nhiên 256-bit bằng Web Crypto phía client để gắn vào bản ghi chờ sync (QR sẽ mở được ngay sau khi máy có mạng và đồng bộ xong), hoặc ẩn QR khi in ở trạng thái offline. **[LỖI THỜI 6/12/2026: online-only — mất mạng là dừng khám, không in.]**
 
 ### Danh sách tường minh — Cái gì KHÔNG làm offline
 1. Đặt lịch hẹn theo slot (cả trang khách `/dat-lich` lẫn đặt slot từ phía bác sĩ).

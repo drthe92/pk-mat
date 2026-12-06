@@ -5,6 +5,7 @@ import {
   buildLookupUrl,
   buildMedicalRecordHtml,
   buildPrescriptionHtml,
+  buildSectionsHtml,
   deriveTokenTtlDays,
   formatPrintDate,
   formatTokenExpiryCountdown,
@@ -341,7 +342,7 @@ describe('printEngine — MedicalRecordPrint', () => {
     expect(html).toContain('BỆNH ÁN')
     expect(html).toContain('Nguyễn Văn A')
     expect(html).toContain('Mờ mắt khi nhìn xa')
-    expect(html).toContain('Thị lực (BCVA)')
+    expect(html).toContain('Tốt nhất (BCVA)')
     expect(html).toContain('10/10')
     expect(html).toContain('9/10')
     expect(html).toContain('Nhãn áp')
@@ -355,7 +356,7 @@ describe('printEngine — MedicalRecordPrint', () => {
 
   it('Hướng xử trí nằm sau tóm tắt đơn kính/đơn thuốc và trước hẹn tái khám', () => {
     const html = buildMedicalRecordHtml(medicalData('clinic'))
-    const glasses = html.indexOf('Đơn kính (tóm tắt)')
+    const glasses = html.indexOf('Khúc xạ (tóm tắt)')
     const prescription = html.indexOf('Đơn thuốc (tóm tắt)')
     const treatment = html.indexOf('Hướng xử trí')
     const followUp = html.indexOf('Hẹn tái khám')
@@ -395,6 +396,7 @@ describe('printEngine — MedicalRecordPrint', () => {
   it('bộ phận bỏ trống không bị gộp vào câu Bình thường', () => {
     const html = buildMedicalRecordHtml(
       medicalData('clinic', {
+        examShowEmpty: true,
         exam: exam({ od: { fundus: '' }, os: { fundus: '' } }),
       }),
     )
@@ -557,6 +559,109 @@ describe('printEngine — GlassesRxPrint', () => {
     expect(html).toContain(
       'Bản in từ Cổng tra cứu — Link hết hạn sau 30 ngày (đến 05/01/2027)',
     )
+  })
+})
+
+describe('printEngine — bổ sung review 6/12/2026', () => {
+  it('in số tháng tuổi cho trẻ < 72 tháng trên Đơn thuốc', () => {
+    const html = buildPrescriptionHtml(
+      prescriptionData('clinic', {
+        patient: { ...PATIENT, dob: '2023-12-06' },
+      }),
+    )
+    expect(html).toContain('(36 tháng)')
+  })
+
+  it('Đơn thuốc có Chẩn đoán, hẹn tái khám và câu mang theo đơn', () => {
+    const html = buildPrescriptionHtml(
+      prescriptionData('clinic', {
+        diagnoses: [{ code: 'H10.9', name: 'Viêm kết mạc', eye: 'OU' }],
+        followUpDate: '2026-12-20',
+        followUpNote: 'Tái khám sau 2 tuần',
+      }),
+    )
+    expect(html).toContain('Chẩn đoán:')
+    expect(html).toContain('Viêm kết mạc (Hai mắt)')
+    expect(html).toContain('Hẹn tái khám')
+    expect(html).toContain('20/12/2026')
+    expect(html).toContain('Mang theo đơn này khi tái khám')
+    expect(html).toContain('01 lọ')
+  })
+
+  it('Đơn kính bảng ngang: AXIS nguyên kèm °, PD một lần dạng 62 mm', () => {
+    const html = buildGlassesRxHtml(
+      glassesData('clinic', {
+        finalRx: { ...FINAL_RX, od: { ...FINAL_RX.od, axis: 90 } },
+      }),
+    )
+    expect(html).toContain('90°')
+    expect(html).not.toContain('90.00')
+    expect(html).toContain('62 mm')
+    expect(html).not.toContain('62.00')
+    expect(html).toContain('colspan=')
+    expect(html).toContain('<th>SPH</th>')
+    expect(html).toContain('OD (mắt phải)')
+  })
+
+  it('Bệnh án in đủ 4 hàng UC / CC / PH / BCVA', () => {
+    const html = buildMedicalRecordHtml(
+      medicalData('clinic', {
+        va: {
+          ucOd: '3/10',
+          ucOs: '4/10',
+          ccOd: '10/10',
+          ccOs: '10/10',
+          phOd: '5/10',
+          phOs: '6/10',
+          bcOd: '10/10',
+          bcOs: '9/10',
+          bcVaSource: { od: 'finalRx', os: 'finalRx' },
+        },
+      }),
+    )
+    expect(html).toContain('Không kính (UC)')
+    expect(html).toContain('Có kính cũ (CC)')
+    expect(html).toContain('Kính lỗ (PH)')
+    expect(html).toContain('Tốt nhất (BCVA)')
+    expect(html).toContain('3/10')
+  })
+
+  it('Bệnh án in thông số Áp tròng / Ortho-K và lịch sử ≤ 5 lần', () => {
+    const html = buildMedicalRecordHtml(
+      medicalData('clinic', {
+        contactLensSpec: {
+          bcOd: 8.4,
+          bcOs: 8.5,
+          diaOd: 14.2,
+          diaOs: 14.2,
+          brand: 'Ortho-K ABC',
+          wearSchedule: 'Đeo ban đêm',
+        },
+        rxHistory: Array.from({ length: 7 }, (_, index) => ({
+          visitDate: `2025-0${(index % 9) + 1}-01`,
+          diagnoses: ['Cận thị'],
+          finalRx: FINAL_RX,
+          lensType: 'SV_Glasses' as const,
+        })),
+      }),
+    )
+    expect(html).toContain('Thông số kính áp tròng / Ortho-K')
+    expect(html).toContain('Ortho-K ABC')
+    expect(html).toContain('Đeo ban đêm')
+    expect(html).toContain('5 lần gần nhất')
+  })
+
+  it('In trọn bộ bọc mỗi phiếu trong article.print-doc, không dùng page-break rỗng', () => {
+    const html = buildSectionsHtml(
+      [
+        { type: 'medical', data: medicalData('clinic') },
+        { type: 'prescription', data: prescriptionData('clinic') },
+      ],
+      'Trọn bộ',
+    )
+    expect(html).toContain('<article class="print-doc">')
+    expect(html.match(/<article class="print-doc">/g)).toHaveLength(2)
+    expect(html).not.toContain('<div class="page-break"></div>')
   })
 })
 

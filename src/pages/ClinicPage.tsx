@@ -19,6 +19,7 @@ import {
   saveEncounter,
   savePrescription,
   saveRefraction,
+  updatePatientAdmin,
   type EncounterPatch,
   type EncounterWithId,
   type MedicineWithId,
@@ -28,6 +29,7 @@ import {
 } from '../core/repositories'
 import { buildSharePayload as buildSharePayloadRecord } from '../core/lookup/sharePayload'
 import {
+  ADD_MIN,
   ageInMonths,
   isGuardianRequired,
   isValidWeightKg,
@@ -36,10 +38,12 @@ import {
   lensFieldVisibility,
   mergeBcvaFromFinalRx,
   normalizePhone,
+  normalizeRefractionEye,
   normalizeSearchName,
   PRISM_BASES,
   PRISM_MIN,
   PRISM_WARN,
+  refractionWarnings,
   removePrescriptionLine,
   validateEncounterVitals,
   validatePatientDraft,
@@ -49,9 +53,22 @@ import {
   type PatientDraftErrors,
   type RefractionValidationInput,
 } from '../core/validators'
-import { printGlassesRx, buildLookupUrl, formatTokenExpiryCountdown, printMedicalRecord, printPrescription, type PrintPatient } from '../core/printEngine'
+import {
+  buildLookupUrl,
+  formatTokenExpiryCountdown,
+  printGlassesRx,
+  printMedicalRecord,
+  printPrescription,
+  printSections,
+  type GlassesRxPrintData,
+  type MedicalRecordPrintData,
+  type PrescriptionPrintData,
+  type PrintPatient,
+  type PrintSection,
+} from '../core/printEngine'
 import { currentUserIsStaff } from '../core/auth/staffClaim'
 import type {
+  ClinicInfo,
   ContactLensSpec,
   Diagnosis,
   EncounterExam,
@@ -73,6 +90,7 @@ import type {
   Refraction,
   RefractionEye,
   ShareTokenPayload,
+  SubjectiveRefraction,
   VisualAcuity,
 } from '../types/firestore'
 
@@ -175,8 +193,14 @@ interface RefractionForm {
   oldPd: string
   oldPdNear: string
   objMethod: ObjectiveRefraction['method'] | ''
+  objCycloplegicAgent: string
   objOd: EyeForm
   objOs: EyeForm
+  subjOd: EyeForm
+  subjOs: EyeForm
+  subjVaOd: string
+  subjVaOs: string
+  trialNote: string
   finalOd: EyeForm
   finalOs: EyeForm
   finalAddOd: string
@@ -213,8 +237,14 @@ function emptyRefractionForm(): RefractionForm {
     oldPd: '',
     oldPdNear: '',
     objMethod: '',
+    objCycloplegicAgent: '',
     objOd: emptyEyeForm(),
     objOs: emptyEyeForm(),
+    subjOd: emptyEyeForm(),
+    subjOs: emptyEyeForm(),
+    subjVaOd: '',
+    subjVaOs: '',
+    trialNote: '',
     finalOd: emptyEyeForm(),
     finalOs: emptyEyeForm(),
     finalAddOd: '',
@@ -259,11 +289,11 @@ function eyeToForm(eye: RefractionEye | null | undefined): EyeForm {
 }
 
 function formToEye(eye: EyeForm): RefractionEye {
-  return {
+  return normalizeRefractionEye({
     sph: parseNumberInput(eye.sph),
     cyl: parseNumberInput(eye.cyl),
     axis: parseNumberInput(eye.axis),
-  }
+  })
 }
 
 function refractionFormFromRecord(rx: Refraction): RefractionForm {
@@ -277,8 +307,14 @@ function refractionFormFromRecord(rx: Refraction): RefractionForm {
     oldPd: numberToInput(rx.oldRx?.pd),
     oldPdNear: numberToInput(rx.oldRx?.pdNear),
     objMethod: rx.objective?.method ?? '',
+    objCycloplegicAgent: rx.objective?.cycloplegicAgent ?? '',
     objOd: eyeToForm(rx.objective?.od),
     objOs: eyeToForm(rx.objective?.os),
+    subjOd: eyeToForm(rx.subjective?.od),
+    subjOs: eyeToForm(rx.subjective?.os),
+    subjVaOd: rx.subjective?.vaOd ?? '',
+    subjVaOs: rx.subjective?.vaOs ?? '',
+    trialNote: rx.subjective?.trialNote ?? '',
     finalOd: eyeToForm(rx.finalRx?.od),
     finalOs: eyeToForm(rx.finalRx?.os),
     finalAddOd: numberToInput(rx.finalRx?.addOd),
@@ -328,8 +364,35 @@ function objectiveFromForm(form: RefractionForm): ObjectiveRefraction | null {
   if (!hasData && form.objMethod === '') return null
   return {
     method: form.objMethod === '' ? 'other' : form.objMethod,
+    cycloplegicAgent:
+      form.objMethod === 'cycloplegic'
+        ? form.objCycloplegicAgent.trim()
+        : null,
     od,
     os,
+  }
+}
+
+function subjectiveFromForm(form: RefractionForm): SubjectiveRefraction | null {
+  const od = formToEye(form.subjOd)
+  const os = formToEye(form.subjOs)
+  const hasData =
+    od.sph !== null ||
+    od.cyl !== null ||
+    od.axis !== null ||
+    os.sph !== null ||
+    os.cyl !== null ||
+    os.axis !== null ||
+    form.subjVaOd.trim() !== '' ||
+    form.subjVaOs.trim() !== '' ||
+    form.trialNote.trim() !== ''
+  if (!hasData) return null
+  return {
+    od,
+    os,
+    vaOd: form.subjVaOd.trim(),
+    vaOs: form.subjVaOs.trim(),
+    trialNote: form.trialNote.trim(),
   }
 }
 
@@ -384,7 +447,12 @@ function hasRefractionFormData(form: RefractionForm): boolean {
     form.finalVaOd.trim() !== '' ||
     form.finalVaOs.trim() !== '' ||
     form.prismOdPower.trim() !== '' ||
-    form.prismOsPower.trim() !== ''
+    form.prismOsPower.trim() !== '' ||
+    eyeFormHasData(form.subjOd) ||
+    eyeFormHasData(form.subjOs) ||
+    form.subjVaOd.trim() !== '' ||
+    form.subjVaOs.trim() !== '' ||
+    form.trialNote.trim() !== ''
   )
 }
 
@@ -417,6 +485,7 @@ function refractionSaveInputFromForm(
     visitDate,
     oldRx,
     objective: objectiveFromForm(form),
+    subjective: subjectiveFromForm(form),
     finalRx,
     lensType: form.lensType,
     lensTypeNote: form.lensTypeNote.trim(),
@@ -440,6 +509,15 @@ function refractionValidationInputFromForm(
     },
     objective: input.objective
       ? { od: input.objective.od, os: input.objective.os, method: input.objective.method }
+      : null,
+    subjective: input.subjective
+      ? {
+          od: input.subjective.od,
+          os: input.subjective.os,
+          vaOd: input.subjective.vaOd,
+          vaOs: input.subjective.vaOs,
+          trialNote: input.subjective.trialNote,
+        }
       : null,
     finalRx: {
       od: input.finalRx.od,
@@ -489,8 +567,8 @@ function EyeInputs({ od, os, onChange }: EyeInputsProps) {
             aria-label={`SPH ${row.label}`}
             type="number"
             step="0.25"
-            min={-20}
-            max={20}
+            min={-30}
+            max={30}
             placeholder="SPH"
             value={row.value.sph}
             onChange={(event) =>
@@ -502,8 +580,8 @@ function EyeInputs({ od, os, onChange }: EyeInputsProps) {
             aria-label={`CYL ${row.label}`}
             type="number"
             step="0.25"
-            min={-6}
-            max={0}
+            min={-12}
+            max={12}
             placeholder="CYL"
             value={row.value.cyl}
             onChange={(event) =>
@@ -1088,6 +1166,7 @@ interface ExamForm {
   internalDoctorNote: string
   weightKg: string
   followUpDate: string
+  followUpNote: string
 }
 
 interface RxRow {
@@ -1134,6 +1213,7 @@ function formFromEncounter(encounter: EncounterWithId): ExamForm {
         ? ''
         : String(encounter.weightKg),
     followUpDate: encounter.followUpDate ?? '',
+    followUpNote: encounter.followUpNote ?? '',
   }
 }
 
@@ -1190,6 +1270,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   const [medicines, setMedicines] = useState<MedicineWithId[]>([])
   const [medicinesError, setMedicinesError] = useState<string | null>(null)
   const [rxRows, setRxRows] = useState<RxRow[]>([])
+  const [generalAdvice, setGeneralAdvice] = useState('')
   const [rxSaving, setRxSaving] = useState(false)
   const [rxError, setRxError] = useState<string | null>(null)
   const [rxSavedAt, setRxSavedAt] = useState<string | null>(null)
@@ -1210,8 +1291,27 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   const [printingRx, setPrintingRx] = useState(false)
   const [printingRecord, setPrintingRecord] = useState(false)
   const [printingPrescription, setPrintingPrescription] = useState(false)
+  const [printingAll, setPrintingAll] = useState(false)
+  const [printInternalCopy, setPrintInternalCopy] = useState(false)
   const [printError, setPrintError] = useState<string | null>(null)
   const [prismOpen, setPrismOpen] = useState(false)
+  const [oldRxOpen, setOldRxOpen] = useState(true)
+  const [objectiveOpen, setObjectiveOpen] = useState(true)
+  const [subjectiveOpen, setSubjectiveOpen] = useState(true)
+  const [finalRxOpen, setFinalRxOpen] = useState(true)
+  const [clinicInfo, setClinicInfo] = useState<ClinicInfo | null>(null)
+  const [clinicInfoError, setClinicInfoError] = useState<string | null>(null)
+  const [adminOpen, setAdminOpen] = useState(false)
+  const [adminSaving, setAdminSaving] = useState(false)
+  const [adminError, setAdminError] = useState<string | null>(null)
+  const [adminMessage, setAdminMessage] = useState<string | null>(null)
+  const [adminForm, setAdminForm] = useState({
+    allergies: '',
+    medicalHistory: '',
+    nationalId: '',
+    secondaryPhone: '',
+    address: '',
+  })
   const [staffClaim, setStaffClaim] = useState(false)
   const [tokenDays, setTokenDays] = useState<7 | 30 | 90>(30)
   const [shareLink, setShareLink] = useState<string | null>(null)
@@ -1227,6 +1327,31 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     currentUserIsStaff().then((value) => {
       if (!cancelled) setStaffClaim(value)
     })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    getClinicInfo()
+      .then((value) => {
+        if (cancelled) return
+        setClinicInfo(value)
+        setClinicInfoError(
+          value
+            ? null
+            : 'Chưa cấu hình thông tin phòng khám (clinic_config/schedule.clinicInfo) — không thể in.',
+        )
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setClinicInfo(null)
+          setClinicInfoError(
+            'Không tải được thông tin phòng khám — kết nối mạng rồi tải lại trước khi in.',
+          )
+        }
+      })
     return () => {
       cancelled = true
     }
@@ -1261,7 +1386,18 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         setVersion(found.version ?? 1)
         setStatus(found.status)
         const foundPatient = await getPatient(found.patientId)
-        if (!cancelled) setPatient(foundPatient)
+        if (!cancelled) {
+          setPatient(foundPatient)
+          if (foundPatient) {
+            setAdminForm({
+              allergies: foundPatient.allergies ?? '',
+              medicalHistory: foundPatient.medicalHistory ?? '',
+              nationalId: foundPatient.nationalId ?? '',
+              secondaryPhone: foundPatient.secondaryPhone ?? '',
+              address: foundPatient.address ?? '',
+            })
+          }
+        }
 
         const [savedRx, latestRx, activeTokens] = await Promise.all([
           getRefraction(encounterId).catch(() => null),
@@ -1334,6 +1470,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       .then((prescription) => {
         if (!cancelled && prescription) {
           setRxRows(prescription.items.map(rxRowFromItem))
+          setGeneralAdvice(prescription.generalAdvice ?? '')
         }
       })
       .catch(() => {
@@ -1437,6 +1574,28 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       )
       setExamUndo(null)
     }
+  }
+
+  function setExamFieldNormal(field: keyof EyeFindings) {
+    if (!form) return
+    applyExamCopy({
+      ...form.exam,
+      od: { ...form.exam.od, [field]: 'Bình thường' },
+      os: { ...form.exam.os, [field]: 'Bình thường' },
+    })
+  }
+
+  function setAllExamNormal() {
+    if (!form) return
+    const normal = { ...emptyFindings() }
+    for (const field of EXAM_FIELDS) {
+      normal[field.key] = 'Bình thường'
+    }
+    applyExamCopy({
+      ...form.exam,
+      od: { ...normal },
+      os: { ...normal },
+    })
   }
 
   function updateDiagnosis(index: number, patch: Partial<Diagnosis>) {
@@ -1546,6 +1705,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         current.weightKg.trim() === '' ? null : Number(current.weightKg),
       followUpDate:
         current.followUpDate.trim() === '' ? null : current.followUpDate,
+      followUpNote: current.followUpNote.trim(),
     }
   }
 
@@ -1582,6 +1742,28 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       return false
     } finally {
       setSaving(false)
+    }
+  }
+
+  async function handleSaveAdmin() {
+    if (!patient) return
+    setAdminSaving(true)
+    setAdminError(null)
+    setAdminMessage(null)
+    try {
+      const updated = await updatePatientAdmin(patient.id, {
+        allergies: adminForm.allergies,
+        medicalHistory: adminForm.medicalHistory,
+        nationalId: adminForm.nationalId,
+        secondaryPhone: adminForm.secondaryPhone,
+        address: adminForm.address,
+      })
+      setPatient(updated)
+      setAdminMessage('Đã lưu hành chính bệnh nhân.')
+    } catch (error) {
+      setAdminError(errorMessage(error, 'Không lưu được hành chính bệnh nhân.'))
+    } finally {
+      setAdminSaving(false)
     }
   }
 
@@ -1672,7 +1854,15 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   }
 
   function updateRefractionEye(
-    eye: 'oldOd' | 'oldOs' | 'objOd' | 'objOs' | 'finalOd' | 'finalOs',
+    eye:
+      | 'oldOd'
+      | 'oldOs'
+      | 'objOd'
+      | 'objOs'
+      | 'subjOd'
+      | 'subjOs'
+      | 'finalOd'
+      | 'finalOs',
     field: keyof EyeForm,
     value: string,
   ) {
@@ -1768,6 +1958,13 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     }
     const input = validateAndBuildRx()
     if (!input) return null
+    const warnings = refractionWarnings(
+      refractionValidationInputFromForm(refraction, input),
+    )
+    if (input.objective === null) {
+      warnings.objective =
+        'Chưa đo khúc xạ khách quan (Objective) — vẫn lưu Final Rx theo quyết định cho phép.'
+    }
     setRefractionSaving(true)
     setRefractionError(null)
     setRefractionConflict(false)
@@ -1794,6 +1991,9 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       setRefractionSavedAt(
         `Đã lưu khúc xạ lúc ${formatClockTime(new Date())}`,
       )
+      if (Object.keys(warnings).length > 0) {
+        setRefractionMessage(Object.values(warnings).join(' '))
+      }
       return input
     } catch (error) {
       if (error instanceof ClinicError && error.code === 'version_conflict') {
@@ -1850,14 +2050,26 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     const iopOs = form?.iopOs.trim() === '' ? null : Number(form?.iopOs)
     const weightKg =
       form && form.weightKg.trim() !== '' ? Number(form.weightKg) : null
+    const hasRx = hasRefractionFormData(refraction)
+    const rxInput = hasRx
+      ? refractionSaveInputFromForm(
+          refraction,
+          encounter.patientId,
+          encounter.visitDate,
+        )
+      : null
     return buildSharePayloadRecord({
       encounter,
+      oldRx: rxInput?.oldRx ?? null,
+      objective: rxInput?.objective ?? null,
+      subjective: rxInput?.subjective ?? null,
+      contactLensSpec: rxInput?.contactLensSpec ?? null,
       finalRx,
       lensType: refraction.lensType,
       lensTypeNote: refraction.lensTypeNote,
       instructions: refraction.instructions,
       prescriptionItems,
-      generalAdvice: '',
+      generalAdvice,
       chiefComplaint: form?.chiefComplaint ?? encounter.chiefComplaint,
       diagnoses: form?.diagnoses ?? encounter.diagnoses,
       treatmentPlan: form?.treatmentPlan ?? encounter.treatmentPlan,
@@ -1872,7 +2084,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
           ? null
           : form.followUpDate
         : encounter.followUpDate,
-      followUpNote: encounter.followUpNote ?? '',
+      followUpNote: form?.followUpNote ?? encounter.followUpNote ?? '',
       history: [],
     })
   }
@@ -1973,11 +2185,53 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     }
   }
 
+  function iopFromForm(current: ExamForm): IntraocularPressure {
+    return {
+      od: current.iopOd.trim() === '' ? null : Number(current.iopOd),
+      os: current.iopOs.trim() === '' ? null : Number(current.iopOs),
+      method: current.iopMethod,
+    }
+  }
+
+  function refractionExtras(): {
+    oldRx: RefractionSaveInput['oldRx'] | null
+    objective: RefractionSaveInput['objective']
+    subjective: RefractionSaveInput['subjective']
+    contactLensSpec: RefractionSaveInput['contactLensSpec']
+  } {
+    if (!encounter || !hasRefractionFormData(refraction)) {
+      return {
+        oldRx: null,
+        objective: null,
+        subjective: null,
+        contactLensSpec: null,
+      }
+    }
+    const input = refractionSaveInputFromForm(
+      refraction,
+      encounter.patientId,
+      encounter.visitDate,
+    )
+    return {
+      oldRx: input.oldRx,
+      objective: input.objective,
+      subjective: input.subjective ?? null,
+      contactLensSpec: input.contactLensSpec ?? null,
+    }
+  }
+
   async function handlePrintMedicalRecord() {
     if (!encounter || !form) return
     setPrintError(null)
     if (!online) {
       setPrintError('Cần kết nối mạng để tạo mã QR và in bệnh án.')
+      return
+    }
+    if (!clinicInfo) {
+      setPrintError(
+        clinicInfoError ??
+          'Chưa có thông tin phòng khám — không in bệnh án thiếu header.',
+      )
       return
     }
     setPrintingRecord(true)
@@ -1989,9 +2243,15 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         return
       }
       const items = prescriptionItemsFromRows()
-      const opened = await printMedicalRecord({
+      const extras = refractionExtras()
+      const history = await listRxHistory(
+        encounter.patientId,
+        encounter.visitDate,
+        5,
+      ).catch(() => [])
+      const data: MedicalRecordPrintData = {
         mode: 'clinic',
-        clinicInfo: await getClinicInfo().catch(() => null),
+        clinicInfo,
         patient: printPatient(),
         encounterCode: encounter.encounterCode,
         visitDate: encounter.visitDate,
@@ -1999,26 +2259,31 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         hpi: form.hpi,
         history: form.history,
         va: form.va,
-        iop: {
-          od: form.iopOd.trim() === '' ? null : Number(form.iopOd),
-          os: form.iopOs.trim() === '' ? null : Number(form.iopOs),
-          method: form.iopMethod,
-        },
+        iop: iopFromForm(form),
         exam: form.exam,
+        examShowEmpty: printInternalCopy,
         diagnoses: form.diagnoses,
         treatmentPlan: form.treatmentPlan,
         weightKg:
           form.weightKg.trim() === '' ? null : Number(form.weightKg),
         patientAgeMonths: encounter.patientAgeMonths,
         followUpDate: form.followUpDate.trim() === '' ? null : form.followUpDate,
-        followUpNote: encounter.followUpNote ?? '',
+        followUpNote: form.followUpNote,
         prescription:
-          items.length > 0 ? { items, generalAdvice: '' } : null,
+          items.length > 0
+            ? { items, generalAdvice }
+            : null,
+        oldRx: extras.oldRx,
+        objective: extras.objective,
+        subjective: extras.subjective,
+        contactLensSpec: extras.contactLensSpec,
+        rxHistory: history,
         glassesRx: glasses,
         tokenId: token.tokenId,
         expiresAt: token.expiresAt,
         tokenTtlDays: token.ttlDays,
-      })
+      }
+      const opened = await printMedicalRecord(data)
       if (!opened) {
         setPrintError(
           'Trình duyệt chặn cửa sổ in. Cho phép popup rồi thử lại.',
@@ -2032,10 +2297,17 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   }
 
   async function handlePrintPrescription() {
-    if (!encounter) return
+    if (!encounter || !form) return
     setPrintError(null)
     if (!online) {
       setPrintError('Cần kết nối mạng để tạo mã QR và in đơn thuốc.')
+      return
+    }
+    if (!clinicInfo) {
+      setPrintError(
+        clinicInfoError ??
+          'Chưa có thông tin phòng khám — không in đơn thiếu header.',
+      )
       return
     }
     setPrintingPrescription(true)
@@ -2046,21 +2318,25 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         setPrintError('Không tạo được mã QR để in đơn thuốc.')
         return
       }
-      const opened = await printPrescription({
+      const data: PrescriptionPrintData = {
         mode: 'clinic',
-        clinicInfo: await getClinicInfo().catch(() => null),
+        clinicInfo,
         patient: printPatient(),
         encounterCode: encounter.encounterCode,
         visitDate: encounter.visitDate,
         weightKg:
-          form && form.weightKg.trim() !== '' ? Number(form.weightKg) : null,
+          form.weightKg.trim() !== '' ? Number(form.weightKg) : null,
         patientAgeMonths: encounter.patientAgeMonths,
+        diagnoses: form.diagnoses,
         items: prescriptionItemsFromRows(),
-        generalAdvice: '',
+        generalAdvice,
+        followUpDate: form.followUpDate.trim() === '' ? null : form.followUpDate,
+        followUpNote: form.followUpNote,
         tokenId: token.tokenId,
         expiresAt: token.expiresAt,
         tokenTtlDays: token.ttlDays,
-      })
+      }
+      const opened = await printPrescription(data)
       if (!opened) {
         setPrintError(
           'Trình duyệt chặn cửa sổ in. Cho phép popup rồi thử lại.',
@@ -2191,6 +2467,13 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       setRefractionError('Cần kết nối mạng để tạo/gia hạn link QR và in đơn.')
       return
     }
+    if (!clinicInfo) {
+      setRefractionError(
+        clinicInfoError ??
+          'Chưa có thông tin phòng khám — không in đơn kính thiếu header.',
+      )
+      return
+    }
     const input = await persistRefraction()
     if (!input) return
 
@@ -2201,7 +2484,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       const history = await listRxHistory(
         encounter.patientId,
         encounter.visitDate,
-        20,
+        5,
       ).catch(() => [])
       const token = await createShareToken(
         encounter.id,
@@ -2219,9 +2502,8 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       )
       await refreshShareTokens()
 
-      const clinicInfo = await getClinicInfo().catch(() => null)
       const snapshot = encounter.patientSnapshot
-      const opened = await printGlassesRx({
+      const data: GlassesRxPrintData = {
         mode: 'clinic',
         clinicInfo,
         patientName: snapshot.fullName,
@@ -2233,14 +2515,25 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         nationalId: patient?.nationalId ?? null,
         address: patient?.address ?? null,
         guardian: patient?.guardian ?? null,
+        encounterCode: encounter.encounterCode,
+        patientAgeMonths: encounter.patientAgeMonths,
         visitDate: encounter.visitDate,
         finalRx: input.finalRx,
         lensType: input.lensType,
+        lensTypeNote: input.lensTypeNote ?? '',
         instructions: input.instructions,
+        oldRx: input.oldRx,
+        contactLensSpec: input.contactLensSpec ?? null,
+        va: form?.va ?? null,
+        followUpDate:
+          form && form.followUpDate.trim() !== '' ? form.followUpDate : null,
+        followUpNote: form?.followUpNote ?? '',
+        history,
         tokenId,
         expiresAt,
         tokenTtlDays: token.ttlDays,
-      })
+      }
+      const opened = await printGlassesRx(data)
       if (!opened) {
         setRefractionError(
           'Trình duyệt chặn cửa sổ in. Cho phép popup rồi thử lại.',
@@ -2250,6 +2543,148 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       setRefractionError(errorMessage(error, 'Không in được đơn kính.'))
     } finally {
       setPrintingRx(false)
+    }
+  }
+
+  async function handlePrintAll() {
+    if (!encounter || !form) return
+    setPrintError(null)
+    if (!online) {
+      setPrintError('Cần kết nối mạng để tạo mã QR và in trọn bộ.')
+      return
+    }
+    if (!clinicInfo) {
+      setPrintError(
+        clinicInfoError ??
+          'Chưa có thông tin phòng khám — không in hồ sơ thiếu header.',
+      )
+      return
+    }
+    setPrintingAll(true)
+    try {
+      const glasses = await resolveGlassesForPrint()
+      const token = await ensureShareTokenForPrint(glasses?.finalRx ?? null)
+      if (!token) {
+        setPrintError('Không tạo được mã QR để in trọn bộ.')
+        return
+      }
+      const items = prescriptionItemsFromRows()
+      const extras = refractionExtras()
+      const history = await listRxHistory(
+        encounter.patientId,
+        encounter.visitDate,
+        5,
+      ).catch(() => [])
+      const tokenFields = {
+        tokenId: token.tokenId,
+        expiresAt: token.expiresAt,
+        tokenTtlDays: token.ttlDays,
+      }
+      const sections: PrintSection[] = [
+        {
+          type: 'medical',
+          data: {
+            mode: 'clinic',
+            clinicInfo,
+            patient: printPatient(),
+            encounterCode: encounter.encounterCode,
+            visitDate: encounter.visitDate,
+            chiefComplaint: form.chiefComplaint,
+            hpi: form.hpi,
+            history: form.history,
+            va: form.va,
+            iop: iopFromForm(form),
+            exam: form.exam,
+            examShowEmpty: printInternalCopy,
+            diagnoses: form.diagnoses,
+            treatmentPlan: form.treatmentPlan,
+            weightKg:
+              form.weightKg.trim() === '' ? null : Number(form.weightKg),
+            patientAgeMonths: encounter.patientAgeMonths,
+            followUpDate:
+              form.followUpDate.trim() === '' ? null : form.followUpDate,
+            followUpNote: form.followUpNote,
+            prescription:
+              items.length > 0 ? { items, generalAdvice } : null,
+            oldRx: extras.oldRx,
+            objective: extras.objective,
+            subjective: extras.subjective,
+            contactLensSpec: extras.contactLensSpec,
+            rxHistory: history,
+            glassesRx: glasses,
+            ...tokenFields,
+          },
+        },
+      ]
+      if (glasses) {
+        const snapshot = encounter.patientSnapshot
+        sections.push({
+          type: 'glasses',
+          data: {
+            mode: 'clinic',
+            clinicInfo,
+            patientName: snapshot.fullName,
+            patientCode: snapshot.patientCode,
+            dob: snapshot.dob,
+            gender: snapshot.gender,
+            phone: snapshot.phone,
+            secondaryPhone: patient?.secondaryPhone ?? null,
+            nationalId: patient?.nationalId ?? null,
+            address: patient?.address ?? null,
+            guardian: patient?.guardian ?? null,
+            encounterCode: encounter.encounterCode,
+            patientAgeMonths: encounter.patientAgeMonths,
+            visitDate: encounter.visitDate,
+            finalRx: glasses.finalRx,
+            lensType: glasses.lensType,
+            lensTypeNote: glasses.lensTypeNote,
+            instructions: glasses.instructions,
+            oldRx: extras.oldRx,
+            contactLensSpec: extras.contactLensSpec,
+            va: form.va,
+            followUpDate:
+              form.followUpDate.trim() === '' ? null : form.followUpDate,
+            followUpNote: form.followUpNote,
+            history,
+            ...tokenFields,
+          },
+        })
+      }
+      if (items.length > 0) {
+        sections.push({
+          type: 'prescription',
+          data: {
+            mode: 'clinic',
+            clinicInfo,
+            patient: printPatient(),
+            encounterCode: encounter.encounterCode,
+            visitDate: encounter.visitDate,
+            weightKg:
+              form.weightKg.trim() === '' ? null : Number(form.weightKg),
+            patientAgeMonths: encounter.patientAgeMonths,
+            diagnoses: form.diagnoses,
+            items,
+            generalAdvice,
+            followUpDate:
+              form.followUpDate.trim() === '' ? null : form.followUpDate,
+            followUpNote: form.followUpNote,
+            ...tokenFields,
+          },
+        })
+      }
+      const opened = await printSections(
+        sections,
+        `Hồ sơ lượt khám — ${encounter.patientSnapshot.fullName}`,
+      )
+      if (!opened) {
+        setPrintError(
+          'Trình duyệt chặn cửa sổ in. Cho phép popup rồi thử lại.',
+        )
+      }
+    } catch (error) {
+      setPrintError(errorMessage(error, 'Không in được trọn bộ hồ sơ.'))
+    } finally {
+      setPrintingAll(false)
     }
   }
 
@@ -2339,7 +2774,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
           return
         }
       }
-      await savePrescription(encounterId, items)
+      await savePrescription(encounterId, items, generalAdvice)
       setRxSavedAt(`Đã lưu đơn lúc ${formatClockTime(new Date())}`)
     } catch (error) {
       setRxError(errorMessage(error, 'Không lưu được đơn thuốc.'))
@@ -2445,6 +2880,120 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
           Người giám hộ: <strong>{guardian.name}</strong> ({guardian.relation}) ·{' '}
           {guardian.phone}
         </p>
+      )}
+
+      {patient && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-base font-semibold text-slate-900">
+              Hành chính bệnh nhân
+            </h2>
+            <button
+              type="button"
+              onClick={() => setAdminOpen((value) => !value)}
+              className="rounded-lg border border-teal-300 bg-white px-3 py-1.5 text-xs font-medium text-teal-800 transition hover:bg-teal-50"
+            >
+              {adminOpen ? '− Thu gọn' : 'Sửa hành chính'}
+            </button>
+          </div>
+          {adminOpen && (
+            <div className="mt-3 space-y-3">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="text-sm text-slate-700">
+                  Dị ứng
+                  <input
+                    value={adminForm.allergies}
+                    maxLength={500}
+                    onChange={(event) =>
+                      setAdminForm((current) => ({
+                        ...current,
+                        allergies: event.target.value,
+                      }))
+                    }
+                    className={FIELD_CLASS}
+                  />
+                </label>
+                <label className="text-sm text-slate-700">
+                  Tiền sử bệnh nền
+                  <input
+                    value={adminForm.medicalHistory}
+                    maxLength={1000}
+                    onChange={(event) =>
+                      setAdminForm((current) => ({
+                        ...current,
+                        medicalHistory: event.target.value,
+                      }))
+                    }
+                    className={FIELD_CLASS}
+                  />
+                </label>
+                <label className="text-sm text-slate-700">
+                  CCCD / Định danh
+                  <input
+                    inputMode="numeric"
+                    value={adminForm.nationalId}
+                    maxLength={12}
+                    onChange={(event) =>
+                      setAdminForm((current) => ({
+                        ...current,
+                        nationalId: event.target.value,
+                      }))
+                    }
+                    className={FIELD_CLASS}
+                  />
+                </label>
+                <label className="text-sm text-slate-700">
+                  SĐT phụ
+                  <input
+                    type="tel"
+                    inputMode="numeric"
+                    value={adminForm.secondaryPhone}
+                    maxLength={15}
+                    onChange={(event) =>
+                      setAdminForm((current) => ({
+                        ...current,
+                        secondaryPhone: event.target.value,
+                      }))
+                    }
+                    className={FIELD_CLASS}
+                  />
+                </label>
+                <label className="text-sm text-slate-700 sm:col-span-2">
+                  Địa chỉ
+                  <input
+                    value={adminForm.address}
+                    maxLength={200}
+                    onChange={(event) =>
+                      setAdminForm((current) => ({
+                        ...current,
+                        address: event.target.value,
+                      }))
+                    }
+                    className={FIELD_CLASS}
+                  />
+                </label>
+              </div>
+              {adminError && (
+                <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
+                  {adminError}
+                </p>
+              )}
+              {adminMessage && (
+                <p className="rounded-lg bg-teal-50 px-3 py-2 text-sm text-teal-800">
+                  {adminMessage}
+                </p>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleSaveAdmin()}
+                disabled={adminSaving || !online}
+                className="rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:bg-slate-300"
+              >
+                {adminSaving ? 'Đang lưu…' : 'Lưu hành chính'}
+              </button>
+            </div>
+          )}
+        </div>
       )}
 
       {conflict && (
@@ -2699,6 +3248,26 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                 </select>
               </div>
             </div>
+            {(form.iopOd.trim() !== '' &&
+              (Number(form.iopOd) > 21 || Number(form.iopOd) < 6)) ||
+            (form.iopOs.trim() !== '' &&
+              (Number(form.iopOs) > 21 || Number(form.iopOs) < 6)) ? (
+              <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+                {form.iopOd.trim() !== '' && Number(form.iopOd) > 21
+                  ? `OD ${form.iopOd} mmHg (Cao). `
+                  : ''}
+                {form.iopOd.trim() !== '' && Number(form.iopOd) < 6
+                  ? `OD ${form.iopOd} mmHg (Thấp). `
+                  : ''}
+                {form.iopOs.trim() !== '' && Number(form.iopOs) > 21
+                  ? `OS ${form.iopOs} mmHg (Cao). `
+                  : ''}
+                {form.iopOs.trim() !== '' && Number(form.iopOs) < 6
+                  ? `OS ${form.iopOs} mmHg (Thấp). `
+                  : ''}
+                Kiểm tra lại nhãn áp.
+              </p>
+            ) : null}
           </div>
 
           <div>
@@ -2722,6 +3291,13 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                   className="rounded-lg border border-teal-300 bg-white px-2.5 py-1 text-xs font-medium text-teal-800 transition hover:bg-teal-50"
                 >
                   Chép OD → OS
+                </button>
+                <button
+                  type="button"
+                  onClick={setAllExamNormal}
+                  className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-xs font-medium text-emerald-800 transition hover:bg-emerald-50"
+                >
+                  Tất cả bình thường
                 </button>
               </div>
             </div>
@@ -2764,14 +3340,24 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                         />
                       </td>
                       <td className="py-1 pl-2">
-                        <button
-                          type="button"
-                          aria-label={`Chép ${field.label} OD sang OS`}
-                          onClick={() => copyExamField(field.key)}
-                          className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
-                        >
-                          →
-                        </button>
+                        <div className="flex gap-1">
+                          <button
+                            type="button"
+                            aria-label={`${field.label} bình thường`}
+                            onClick={() => setExamFieldNormal(field.key)}
+                            className="rounded-lg border border-emerald-300 bg-white px-2 py-1 text-xs font-medium text-emerald-800 transition hover:bg-emerald-50"
+                          >
+                            BT
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Chép ${field.label} OD sang OS`}
+                            onClick={() => copyExamField(field.key)}
+                            className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+                          >
+                            →
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -2864,7 +3450,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                 htmlFor="treatment-plan"
                 className="text-sm font-medium text-slate-700"
               >
-                Kế hoạch điều trị
+                Hướng xử trí &amp; Tư vấn
               </label>
               <textarea
                 id="treatment-plan"
@@ -2891,6 +3477,22 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                 onChange={(event) =>
                   updateForm('followUpDate', event.target.value)
                 }
+                className={FIELD_CLASS}
+              />
+              <label
+                htmlFor="follow-up-note"
+                className="mt-2 block text-sm font-medium text-slate-700"
+              >
+                Ghi chú hẹn tái khám
+              </label>
+              <input
+                id="follow-up-note"
+                value={form.followUpNote}
+                maxLength={300}
+                onChange={(event) =>
+                  updateForm('followUpNote', event.target.value)
+                }
+                placeholder="Ví dụ: mang theo đơn kính cũ"
                 className={FIELD_CLASS}
               />
               <label
@@ -2985,6 +3587,22 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
           >
             {printingRecord ? 'Đang in…' : 'In bệnh án (A4)'}
           </button>
+          <button
+            type="button"
+            onClick={() => void handlePrintAll()}
+            disabled={saving || printingAll || !online}
+            className="rounded-xl border border-teal-300 bg-teal-700 px-4 py-2 text-sm font-semibold text-white transition hover:bg-teal-800 disabled:opacity-50"
+          >
+            {printingAll ? 'Đang in…' : 'In trọn bộ (A4)'}
+          </button>
+          <label className="flex items-center gap-2 text-xs text-slate-600">
+            <input
+              type="checkbox"
+              checked={printInternalCopy}
+              onChange={(event) => setPrintInternalCopy(event.target.checked)}
+            />
+            Bản lưu nội bộ (hiện đủ 9 bộ phận, kể cả “Chưa khám”)
+          </label>
         </div>
       </div>
 
@@ -3023,9 +3641,14 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
 
         <div className="mt-4 space-y-5">
           <section className="rounded-xl bg-slate-50 p-3">
-            <p className="text-sm font-semibold text-slate-800">
-              1. Old Rx (kính cũ)
-            </p>
+            <button
+              type="button"
+              onClick={() => setOldRxOpen((value) => !value)}
+              className="text-sm font-semibold text-slate-800 hover:underline"
+            >
+              {oldRxOpen ? '−' : '+'} 1. Old Rx (kính cũ)
+            </button>
+            {oldRxOpen && (
             <div className="mt-2">
               <EyeInputs
                 od={refraction.oldOd}
@@ -3044,7 +3667,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                   <input
                     type="number"
                     step="0.25"
-                    min={0}
+                    min={ADD_MIN}
                     max={4}
                     value={refraction.oldAddOd}
                     onChange={(event) =>
@@ -3058,7 +3681,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                   <input
                     type="number"
                     step="0.25"
-                    min={0}
+                    min={ADD_MIN}
                     max={4}
                     value={refraction.oldAddOs}
                     onChange={(event) =>
@@ -3097,13 +3720,18 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                 </label>
               </div>
             </div>
+            )}
           </section>
 
           <section className="rounded-xl bg-slate-50 p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-sm font-semibold text-slate-800">
-                2. Objective (khúc xạ khách quan)
-              </p>
+              <button
+                type="button"
+                onClick={() => setObjectiveOpen((value) => !value)}
+                className="text-sm font-semibold text-slate-800 hover:underline"
+              >
+                {objectiveOpen ? '−' : '+'} 2. Objective (khúc xạ khách quan)
+              </button>
               <select
                 aria-label="Phương pháp đo khách quan"
                 value={refraction.objMethod}
@@ -3118,28 +3746,116 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                 <option value="">— Chưa đo —</option>
                 <option value="autorefractor">AutoRef</option>
                 <option value="retinoscopy">Retinoscopy</option>
+                <option value="cycloplegic">Cycloplegic (liệt điều tiết)</option>
                 <option value="other">Khác</option>
               </select>
             </div>
-            <div className="mt-2">
-              <EyeInputs
-                od={refraction.objOd}
-                os={refraction.objOs}
-                onChange={(eye, field, value) =>
-                  updateRefractionEye(
-                    eye === 'od' ? 'objOd' : 'objOs',
-                    field,
-                    value,
-                  )
-                }
-              />
-            </div>
+            {objectiveOpen && (
+              <div className="mt-2">
+                {refraction.objMethod === 'cycloplegic' && (
+                  <label className="mb-2 block text-xs text-slate-600">
+                    Tên thuốc liệt điều tiết
+                    <input
+                      value={refraction.objCycloplegicAgent}
+                      maxLength={120}
+                      onChange={(event) =>
+                        updateRefraction(
+                          'objCycloplegicAgent',
+                          event.target.value,
+                        )
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                    />
+                  </label>
+                )}
+                <EyeInputs
+                  od={refraction.objOd}
+                  os={refraction.objOs}
+                  onChange={(eye, field, value) =>
+                    updateRefractionEye(
+                      eye === 'od' ? 'objOd' : 'objOs',
+                      field,
+                      value,
+                    )
+                  }
+                />
+              </div>
+            )}
+          </section>
+
+          <section className="rounded-xl bg-slate-50 p-3">
+            <button
+              type="button"
+              onClick={() => setSubjectiveOpen((value) => !value)}
+              className="text-sm font-semibold text-slate-800 hover:underline"
+            >
+              {subjectiveOpen ? '−' : '+'} 3. Subjective (thử kính chủ quan)
+            </button>
+            {subjectiveOpen && (
+              <div className="mt-2">
+                <EyeInputs
+                  od={refraction.subjOd}
+                  os={refraction.subjOs}
+                  onChange={(eye, field, value) =>
+                    updateRefractionEye(
+                      eye === 'od' ? 'subjOd' : 'subjOs',
+                      field,
+                      value,
+                    )
+                  }
+                />
+                <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                  <label className="text-xs text-slate-600">
+                    VA thử kính OD
+                    <input
+                      list="va-suggestions"
+                      value={refraction.subjVaOd}
+                      maxLength={30}
+                      onChange={(event) =>
+                        updateRefraction('subjVaOd', event.target.value)
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                    />
+                  </label>
+                  <label className="text-xs text-slate-600">
+                    VA thử kính OS
+                    <input
+                      list="va-suggestions"
+                      value={refraction.subjVaOs}
+                      maxLength={30}
+                      onChange={(event) =>
+                        updateRefraction('subjVaOs', event.target.value)
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                    />
+                  </label>
+                </div>
+                <label className="mt-2 block text-xs text-slate-600">
+                  Ghi chú thử kính (trialNote)
+                  <input
+                    value={refraction.trialNote}
+                    maxLength={500}
+                    placeholder="Ví dụ: Hạ 0.50D để dễ thích nghi"
+                    onChange={(event) =>
+                      updateRefraction('trialNote', event.target.value)
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                  />
+                </label>
+              </div>
+            )}
           </section>
 
           <section className="rounded-xl border border-teal-200 bg-teal-50/40 p-3">
-            <p className="text-sm font-semibold text-slate-800">
-              3. Final Rx (đơn kính cuối)
-            </p>
+            <button
+              type="button"
+              onClick={() => setFinalRxOpen((value) => !value)}
+              className="text-sm font-semibold text-slate-800 hover:underline"
+            >
+              {finalRxOpen ? '−' : '+'} 4. Final Rx (đơn kính cuối)
+            </button>
+            {finalRxOpen && (
+            <>
             <div className="mt-2 grid gap-2 sm:grid-cols-2">
               <label className="text-xs text-slate-600">
                 Loại tròng
@@ -3199,7 +3915,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                     <input
                       type="number"
                       step="0.25"
-                      min={0}
+                      min={ADD_MIN}
                       max={4}
                       value={refraction.finalAddOd}
                       onChange={(event) =>
@@ -3216,7 +3932,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                     <input
                       type="number"
                       step="0.25"
-                      min={0}
+                      min={ADD_MIN}
                       max={4}
                       value={refraction.finalAddOs}
                       onChange={(event) =>
@@ -3465,6 +4181,8 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                 className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
               />
             </label>
+            </>
+            )}
           </section>
         </div>
 
@@ -3806,6 +4524,21 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
             </li>
           ))}
         </ul>
+
+        <label className="mt-3 block text-sm font-medium text-slate-700">
+          Lời dặn chung
+          <textarea
+            value={generalAdvice}
+            rows={3}
+            maxLength={1000}
+            placeholder="Ví dụ: Uống nhiều nước, không dụi mắt, tái khám nếu đau."
+            onChange={(event) => setGeneralAdvice(event.target.value)}
+            className={FIELD_CLASS}
+          />
+          <span className="mt-1 block text-xs text-slate-500">
+            Tối đa 1000 ký tự. In ở mục “Lời dặn chung” trên Đơn thuốc.
+          </span>
+        </label>
 
         {rxError && (
           <p

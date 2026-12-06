@@ -6,6 +6,8 @@ import {
   type ShareTokenLookupResult,
 } from '../core/repositories'
 import {
+  fmtAxis,
+  fmtPdMm,
   formatTokenExpiryText,
   printSections,
   type GlassesRxPrintData,
@@ -57,7 +59,7 @@ function fmtPrism(
 function rxSummary(rx: FinalRefraction | null | undefined): string {
   if (!rx) return '—'
   const eye = (item: FinalRefraction['od']) =>
-    `SPH ${fmtNumber(item.sph, true)} / CYL ${fmtNumber(item.cyl, true)} / AXIS ${fmtNumber(item.axis)}`
+    `SPH ${fmtNumber(item.sph, true)} / CYL ${fmtNumber(item.cyl, true)} / AXIS ${fmtAxis(item.axis)}`
   return `OD ${eye(rx.od)} · OS ${eye(rx.os)}`
 }
 
@@ -98,8 +100,16 @@ function buildPortalSections(
         followUpNote: encounter.followUpNote ?? '',
         prescription:
           items.length > 0
-            ? { items, generalAdvice: encounter.generalAdvice ?? '' }
+            ? {
+                items,
+                generalAdvice: encounter.generalAdvice ?? '',
+              }
             : null,
+        oldRx: encounter.oldRx ?? null,
+        objective: encounter.objective ?? null,
+        subjective: encounter.subjective ?? null,
+        contactLensSpec: encounter.contactLensSpec ?? null,
+        rxHistory: payload.history ?? [],
         glassesRx: finalRx
           ? {
               finalRx,
@@ -123,7 +133,10 @@ function buildPortalSections(
       visitDate: encounter.visitDate,
       weightKg: encounter.weightKg ?? null,
       items,
+      diagnoses: encounter.diagnoses ?? [],
       generalAdvice: encounter.generalAdvice ?? '',
+      followUpDate: encounter.followUpDate ?? null,
+      followUpNote: encounter.followUpNote ?? '',
       expiresAt,
       tokenTtlDays: ttlDays ?? null,
       tokenCreatedAt: createdAt ?? null,
@@ -138,11 +151,18 @@ function buildPortalSections(
       patientCode: payload.patient.patientCode,
       dob: payload.patient.dob,
       gender: payload.patient.gender,
+      encounterCode: encounter.encounterCode,
       visitDate: encounter.visitDate,
       finalRx,
       lensType: encounter.lensType ?? 'SV_Glasses',
       lensTypeNote: encounter.lensTypeNote ?? '',
       instructions: encounter.instructions ?? '',
+      oldRx: encounter.oldRx ?? null,
+      contactLensSpec: encounter.contactLensSpec ?? null,
+      va: encounter.va ?? null,
+      followUpDate: encounter.followUpDate ?? null,
+      followUpNote: encounter.followUpNote ?? '',
+      history: payload.history ?? [],
       expiresAt,
       tokenTtlDays: ttlDays ?? null,
       tokenCreatedAt: createdAt ?? null,
@@ -201,11 +221,21 @@ function RxTable({ rx }: { rx: FinalRefraction }) {
         <tbody>
           {row('Cầu (SPH)', fmtNumber(rx.od.sph, true), fmtNumber(rx.os.sph, true))}
           {row('Trụ (CYL)', fmtNumber(rx.od.cyl, true), fmtNumber(rx.os.cyl, true))}
-          {row('Trục (AXIS)', fmtNumber(rx.od.axis), fmtNumber(rx.os.axis))}
+          {row('Trục (AXIS)', fmtAxis(rx.od.axis), fmtAxis(rx.os.axis))}
           {row('Cộng (ADD)', fmtNumber(rx.addOd, true), fmtNumber(rx.addOs, true))}
-          {row('PD xa (mm)', fmtNumber(rx.pdFar), fmtNumber(rx.pdFar))}
-          {rx.pdNear !== null &&
-            row('PD gần (mm)', fmtNumber(rx.pdNear), fmtNumber(rx.pdNear))}
+          {rx.pdFar !== null && (
+            <tr className="border-t border-slate-100">
+              <td className="py-1.5 pr-2 text-slate-500">PD</td>
+              <td
+                colSpan={2}
+                className="py-1.5 text-center font-medium text-slate-900"
+              >
+                {`Xa ${fmtPdMm(rx.pdFar)}${
+                  rx.pdNear !== null ? ` · Gần ${fmtPdMm(rx.pdNear)}` : ''
+                }`}
+              </td>
+            </tr>
+          )}
           {(rx.prism?.od || rx.prism?.os) &&
             row('Lăng kính', fmtPrism(rx.prism?.od), fmtPrism(rx.prism?.os))}
           {row('Thị lực sau kính', rx.vaOd || '—', rx.vaOs || '—')}
@@ -331,15 +361,21 @@ function LookupRecord({
           </div>
         </Card>
 
-        <Card title="Thị lực (BCVA lâm sàng)">
+        <Card title="Thị lực &amp; Nhãn áp">
           <div className="space-y-1">
-            <Field label="Mắt phải (OD)" value={va?.bcOd} />
-            <Field label="Mắt trái (OS)" value={va?.bcOs} />
+            <Field label="Không kính (UC)" value={`OD ${va?.ucOd || '—'} · OS ${va?.ucOs || '—'}`} />
+            <Field label="Có kính cũ (CC)" value={`OD ${va?.ccOd || '—'} · OS ${va?.ccOs || '—'}`} />
+            <Field label="Kính lỗ (PH)" value={`OD ${va?.phOd || '—'} · OS ${va?.phOs || '—'}`} />
+            <Field label="Tốt nhất (BCVA)" value={`OD ${va?.bcOd || '—'} · OS ${va?.bcOs || '—'}`} />
             <Field
               label="Nhãn áp (mmHg)"
               value={
                 iop
-                  ? `OD ${iop.od ?? '—'} · OS ${iop.os ?? '—'}${
+                  ? `OD ${iop.od ?? '—'}${iop.od !== null && iop.od > 21 ? ' (Cao)' : ''}${
+                      iop.od !== null && iop.od < 6 ? ' (Thấp)' : ''
+                    } · OS ${iop.os ?? '—'}${
+                      iop.os !== null && iop.os > 21 ? ' (Cao)' : ''
+                    }${iop.os !== null && iop.os < 6 ? ' (Thấp)' : ''}${
                       iop.method ? ` (${iop.method})` : ''
                     }`
                   : '—'
@@ -362,7 +398,11 @@ function LookupRecord({
                 {diagnoses.map((item, index) => (
                   <li key={`${item.code}-${index}`}>
                     {item.name}
-                    {item.eye !== 'OU' ? ` (${item.eye})` : ''}
+                    {item.eye === 'OD'
+                      ? ' (OD)'
+                      : item.eye === 'OS'
+                        ? ' (OS)'
+                        : ' (Hai mắt)'}
                   </li>
                 ))}
               </ul>
@@ -370,7 +410,7 @@ function LookupRecord({
           </div>
           <div>
             <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-              Hướng xử trí
+              Hướng xử trí &amp; Tư vấn
             </p>
             <p className="whitespace-pre-wrap">
               {encounter.treatmentPlan?.trim() || '—'}
@@ -407,6 +447,25 @@ function LookupRecord({
                 {encounter.lensTypeNote ? ` — ${encounter.lensTypeNote}` : ''}
               </span>
             </p>
+            {encounter.contactLensSpec ? (
+              <div className="rounded-lg bg-slate-50 p-2 text-xs">
+                <p className="font-medium text-slate-700">
+                  Thông số kính áp tròng / Ortho-K
+                </p>
+                <p>
+                  BC: OD {encounter.contactLensSpec.bcOd ?? '—'} / OS{' '}
+                  {encounter.contactLensSpec.bcOs ?? '—'} mm · DIA: OD{' '}
+                  {encounter.contactLensSpec.diaOd ?? '—'} / OS{' '}
+                  {encounter.contactLensSpec.diaOs ?? '—'} mm
+                </p>
+                {encounter.contactLensSpec.brand ? (
+                  <p>Hãng: {encounter.contactLensSpec.brand}</p>
+                ) : null}
+                {encounter.contactLensSpec.wearSchedule ? (
+                  <p>Lịch đeo: {encounter.contactLensSpec.wearSchedule}</p>
+                ) : null}
+              </div>
+            ) : null}
             {encounter.instructions ? (
               <p className="whitespace-pre-wrap">
                 <span className="text-slate-500">Hướng dẫn: </span>

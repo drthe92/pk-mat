@@ -256,7 +256,7 @@ describe('parseLookupToken', () => {
 describe('summarizeExam', () => {
   it('chỉ tóm tắt bộ phận có dữ liệu, gộp OD/OS/Khác', () => {
     const summary = summarizeExam(encounterFixture().exam)
-    expect(summary).toContain('OD: Kết mạc: Kết mạc hồng')
+    expect(summary).toContain('Kết mạc: OD Kết mạc hồng; OS —')
     expect(summary).not.toContain('OS:')
     expect(summary).not.toContain('Giác mạc')
   })

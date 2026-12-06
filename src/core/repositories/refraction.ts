@@ -46,6 +46,7 @@ import type {
   ShareToken,
   ShareTokenHistoryItem,
   ShareTokenPayload,
+  SubjectiveRefraction,
   WithId,
 } from '../../types/firestore'
 
@@ -159,15 +160,49 @@ export async function listRxHistory(
         limit(max + 1),
       ),
     )
-    return snapshot.docs
+    const refractions = snapshot.docs
       .map((item) => item.data() as Refraction)
       .filter((item) => item.visitDate < beforeVisitDate)
       .slice(0, max)
-      .map((item) => ({
-        visitDate: item.visitDate,
-        diagnoses: [],
-        finalRx: item.finalRx ?? null,
-      }))
+    if (refractions.length === 0) return []
+
+    // Chẩn đoán nằm ở encounters; đọc 1 lượt query hẹp rồi ghép theo visitDate.
+    const diagnosisByVisit = new Map<string, string[]>()
+    try {
+      const encounters = await getDocs(
+        query(
+          collection(db, 'encounters'),
+          where('patientId', '==', patientId),
+          orderBy('visitDate', 'desc'),
+          limit(max + 1),
+        ),
+      )
+      for (const item of encounters.docs) {
+        const data = item.data() as { visitDate?: string; diagnoses?: unknown }
+        const list = Array.isArray(data.diagnoses) ? data.diagnoses : []
+        diagnosisByVisit.set(
+          data.visitDate ?? '',
+          list
+            .map((diagnosis) =>
+              typeof diagnosis === 'object' &&
+              diagnosis !== null &&
+              'name' in diagnosis
+                ? String((diagnosis as { name?: unknown }).name ?? '').trim()
+                : '',
+            )
+            .filter((name) => name !== ''),
+        )
+      }
+    } catch {
+      // Không đọc được encounters thì vẫn trả lịch sử khúc xạ, diagnoses rỗng.
+    }
+
+    return refractions.map((item) => ({
+      visitDate: item.visitDate,
+      diagnoses: diagnosisByVisit.get(item.visitDate) ?? [],
+      finalRx: item.finalRx ?? null,
+      lensType: item.lensType ?? null,
+    }))
   } catch (error) {
     throw mapFirestoreError(error)
   }
@@ -178,6 +213,7 @@ export interface RefractionSaveInput {
   visitDate: IsoDate
   oldRx: OldRefraction
   objective: ObjectiveRefraction | null
+  subjective?: SubjectiveRefraction | null
   finalRx: FinalRefraction
   lensType: LensType
   lensTypeNote?: string
@@ -225,6 +261,7 @@ export async function saveRefraction(
     version: nextVersion,
     oldRx: data.oldRx,
     objective: data.objective,
+    subjective: data.subjective ?? null,
     finalRx: data.finalRx,
     lensType: data.lensType,
     lensTypeNote: data.lensTypeNote?.trim() ?? '',
@@ -443,6 +480,10 @@ export async function createShareLinkForEncounter(
   ])
   const payload = buildSharePayload({
     encounter,
+    oldRx: refraction?.oldRx ?? null,
+    objective: refraction?.objective ?? null,
+    subjective: refraction?.subjective ?? null,
+    contactLensSpec: refraction?.contactLensSpec ?? null,
     finalRx: refraction?.finalRx ?? null,
     lensType: refraction?.lensType ?? null,
     lensTypeNote: refraction?.lensTypeNote ?? '',
@@ -485,7 +526,6 @@ export async function getClinicInfo(): Promise<ClinicInfo | null> {
     const info = snapshot.data().clinicInfo as ClinicInfo | undefined
     return info ?? null
   } catch (error) {
-    if (isOfflineError(error)) return null
     throw mapFirestoreError(error)
   }
 }

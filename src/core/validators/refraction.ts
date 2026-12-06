@@ -2,10 +2,10 @@
  * Validators thuần TypeScript cho Khúc xạ + Kê đơn kính.
  *
  * Không phụ thuộc Firestore/React/Zod — chạy unit test không cần Emulator.
- * Quyết định đã chốt (design-neon §3, plan-neon-gap §1.3):
- * - SPH -20..+20, CYL -6..0, bước 0.25.
- * - AXIS số nguyên 0..180; bắt buộc khi CYL khác 0.
- * - ADD 0..+4; PD xa 40..80 mm, PD gần 38..78 mm, bước 0.5; PD gần ≤ PD xa.
+ * Quyết định đã chốt (design-neon §3, plan-neon-gap §1.3, review 6/12/2026):
+ * - SPH -30..+30, CYL -12..+12, bước 0.25 (trụ dương chỉ cảnh báo mềm).
+ * - AXIS số nguyên 0..180; bắt buộc khi CYL khác 0; chuẩn hóa 0 → 180.
+ * - ADD 0.5..+4; PD xa 40..80 mm, PD gần 38..78 mm, bước 0.5; PD gần ≤ PD xa.
  * - Lăng kính (prism) 0.25..20 Δ bước 0.25, base BI/BO/BU/BD, đủ cặp.
  * - `lensType` đúng 8 giá trị enum chặt.
  */
@@ -35,13 +35,13 @@ export const LENS_TYPE_LABELS: Record<LensType, string> = {
   Other: 'Loại khác',
 }
 
-export const SPH_MIN = -20
-export const SPH_MAX = 20
-export const CYL_MIN = -6
-export const CYL_MAX = 0
+export const SPH_MIN = -30
+export const SPH_MAX = 30
+export const CYL_MIN = -12
+export const CYL_MAX = 12
 export const AXIS_MIN = 0
 export const AXIS_MAX = 180
-export const ADD_MIN = 0
+export const ADD_MIN = 0.5
 export const ADD_MAX = 4
 export const PD_FAR_MIN = 40
 export const PD_FAR_MAX = 80
@@ -248,6 +248,44 @@ export function cylRequiresAxis(eye: RefractionEyeValue): boolean {
   return eye.cyl !== null && eye.cyl !== 0
 }
 
+/**
+ * Chuẩn hóa AXIS: khi CYL null/0 thì axis = null; khi axis = 0 thì quy về 180.
+ * Dùng trước khi lưu hoặc trước khi in để không hiện "0°" vô nghĩa.
+ */
+export function normalizeAxis(
+  cyl: number | null,
+  axis: number | null,
+): number | null {
+  if (cyl === null || cyl === 0) return null
+  if (axis === null) return null
+  return axis === 0 ? 180 : axis
+}
+
+export function normalizeRefractionEye(
+  eye: RefractionEyeValue,
+): RefractionEyeValue {
+  return { ...eye, axis: normalizeAxis(eye.cyl, eye.axis) }
+}
+
+/** Cảnh báo mềm (không chặn lưu): trụ dương bất thường với quy ước Việt Nam. */
+export function refractionWarnings(
+  input: RefractionValidationInput,
+): RefractionErrors {
+  const warnings: RefractionErrors = {}
+  const eyes: Array<['od' | 'os', RefractionEyeValue, string]> = [
+    ['od', input.finalRx.od, 'finalRx.od.cyl'],
+    ['os', input.finalRx.os, 'finalRx.os.cyl'],
+  ]
+  for (const [side, eye, key] of eyes) {
+    if (eye.cyl !== null && eye.cyl > 0) {
+      warnings[key] = `${
+        side === 'od' ? 'OD (mắt phải)' : 'OS (mắt trái)'
+      }: CYL dương — kiểm tra lại quy ước trụ (thường ghi trụ âm).`
+    }
+  }
+  return warnings
+}
+
 export type RefractionErrors = Record<string, string>
 
 export interface RefractionEyeDraft extends RefractionEyeValue {}
@@ -275,6 +313,13 @@ export interface RefractionValidationInput {
     od: RefractionEyeDraft
     os: RefractionEyeDraft
     method?: string
+  } | null
+  subjective?: {
+    od: RefractionEyeDraft
+    os: RefractionEyeDraft
+    vaOd: string
+    vaOs: string
+    trialNote?: string
   } | null
   finalRx: {
     od: RefractionEyeDraft
@@ -329,7 +374,7 @@ function validateAdd(
 ): void {
   if (value !== null && !isValidAdd(value)) {
     errors[`${base}.add${prefix === 'od' ? 'Od' : 'Os'}`] =
-      `${eyeLabel(prefix)}: ADD phải trong 0..+${ADD_MAX}, bước ${REFRACTION_STEP}.`
+      `${eyeLabel(prefix)}: ADD phải trong ${ADD_MIN}..+${ADD_MAX}, bước ${REFRACTION_STEP}.`
   }
 }
 
@@ -411,6 +456,22 @@ export function validateRefraction(
     validateEye('os', input.objective.os, errors, 'objective')
   }
 
+  if (input.subjective) {
+    validateEye('od', input.subjective.od, errors, 'subjective')
+    validateEye('os', input.subjective.os, errors, 'subjective')
+    if (!isValidVaValue(input.subjective.vaOd)) {
+      errors['subjective.vaOd'] =
+        'VA thử kính OD phải là chuỗi ≤ 30 ký tự, không phải ngày.'
+    }
+    if (!isValidVaValue(input.subjective.vaOs)) {
+      errors['subjective.vaOs'] =
+        'VA thử kính OS phải là chuỗi ≤ 30 ký tự, không phải ngày.'
+    }
+    if ((input.subjective.trialNote ?? '').length > 500) {
+      errors['subjective.trialNote'] = 'Ghi chú thử kính tối đa 500 ký tự.'
+    }
+  }
+
   validateEye('od', input.finalRx.od, errors, 'finalRx')
   validateEye('os', input.finalRx.os, errors, 'finalRx')
 
@@ -423,7 +484,7 @@ export function validateRefraction(
   if (visibility.add === 'required') {
     if (input.finalRx.addOd === null && input.finalRx.addOs === null) {
       errors['finalRx.add'] =
-        'Loại tròng này cần ADD cho ít nhất một mắt (0..+4).'
+        'Loại tròng này cần ADD cho ít nhất một mắt (0.5..+4).'
     }
   }
 

@@ -61,22 +61,23 @@ describe('lensType — đúng 8 giá trị enum', () => {
 })
 
 describe('SPH / CYL / AXIS', () => {
-  it('SPH trong -20..+20, bước 0.25', () => {
-    expect(isValidSph(-20)).toBe(true)
-    expect(isValidSph(20)).toBe(true)
+  it('SPH trong -30..+30, bước 0.25', () => {
+    expect(isValidSph(-30)).toBe(true)
+    expect(isValidSph(30)).toBe(true)
     expect(isValidSph(-1.25)).toBe(true)
     expect(isValidSph(0)).toBe(true)
-    expect(isValidSph(-20.25)).toBe(false)
-    expect(isValidSph(20.25)).toBe(false)
+    expect(isValidSph(-30.25)).toBe(false)
+    expect(isValidSph(30.25)).toBe(false)
     expect(isValidSph(-1.1)).toBe(false)
   })
 
-  it('CYL trong -6..0, bước 0.25', () => {
-    expect(isValidCyl(-6)).toBe(true)
+  it('CYL trong -12..+12, bước 0.25 (trụ dương chỉ cảnh báo mềm)', () => {
+    expect(isValidCyl(-12)).toBe(true)
     expect(isValidCyl(0)).toBe(true)
     expect(isValidCyl(-0.75)).toBe(true)
-    expect(isValidCyl(0.25)).toBe(false)
-    expect(isValidCyl(-6.25)).toBe(false)
+    expect(isValidCyl(0.25)).toBe(true)
+    expect(isValidCyl(12.25)).toBe(false)
+    expect(isValidCyl(-12.25)).toBe(false)
     expect(isValidCyl(-0.1)).toBe(false)
   })
 
@@ -113,10 +114,12 @@ describe('SPH / CYL / AXIS', () => {
 })
 
 describe('ADD và PD', () => {
-  it('ADD 0..+4, bước 0.25', () => {
-    expect(isValidAdd(0)).toBe(true)
+  it('ADD 0.5..+4, bước 0.25', () => {
+    expect(isValidAdd(0.5)).toBe(true)
     expect(isValidAdd(4)).toBe(true)
     expect(isValidAdd(2.25)).toBe(true)
+    expect(isValidAdd(0)).toBe(false)
+    expect(isValidAdd(0.25)).toBe(false)
     expect(isValidAdd(-0.25)).toBe(false)
     expect(isValidAdd(4.25)).toBe(false)
     expect(isValidAdd(2.1)).toBe(false)
@@ -316,8 +319,8 @@ describe('validateRefraction — cả 3 tầng', () => {
 
   it('bắt lỗi SPH ở Old Rx và Objective', () => {
     const input = validInput()
-    input.oldRx.od = eye(-25, null, null)
-    input.objective = { od: eye(0, -7, null), os: eye(), method: 'autorefractor' }
+    input.oldRx.od = eye(-35, null, null)
+    input.objective = { od: eye(0, -13, null), os: eye(), method: 'autorefractor' }
     const errors = validateRefraction(input)
     expect(errors['oldRx.od.sph']).toBeTruthy()
     expect(errors['objective.od.cyl']).toBeTruthy()

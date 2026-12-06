@@ -468,6 +468,7 @@ service cloud.firestore {
         && !('legacyRawVa' in payload)
         && payload.patient is map
         && !('phone' in payload.patient)
+        && !('secondaryPhone' in payload.patient)
         && !('address' in payload.patient)
         && !('nationalId' in payload.patient)
         && !('guardian' in payload.patient)

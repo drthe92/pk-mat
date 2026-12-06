@@ -255,7 +255,7 @@ export interface Encounter {
   patientSnapshot: PatientSnapshot
   appointmentId: string | null
   visitDate: IsoDate
-  /** Thứ tự hàng đợi; dùng Date.now() khi tiếp nhận để không cần transaction. */
+  /** Thứ tự hàng đợi; dùng Date.now() khi tiếp nhận (không transaction, vẫn online-only). */
   queueOrder: number
   /** Optimistic locking mềm phía client. */
   version: number
@@ -316,9 +316,21 @@ export interface OldRefraction {
 }
 
 export interface ObjectiveRefraction {
-  method: 'retinoscopy' | 'autorefractor' | 'other'
+  method: 'retinoscopy' | 'autorefractor' | 'cycloplegic' | 'other'
+  /** Tên thuốc liệt điều tiết khi method = 'cycloplegic'. */
+  cycloplegicAgent?: string | null
   od: RefractionEye
   os: RefractionEye
+}
+
+/** Tầng Subjective (thử kính chủ quan) — quyết định user 6/12/2026. */
+export interface SubjectiveRefraction {
+  od: RefractionEye
+  os: RefractionEye
+  vaOd: string
+  vaOs: string
+  /** Ghi chú thử kính, ví dụ "Hạ 0.50D để dễ thích nghi". */
+  trialNote: string
 }
 
 export interface ContactLensSpec {
@@ -382,6 +394,8 @@ export interface Refraction {
   oldRx: OldRefraction
   /** Cho phép lưu Final Rx khi chưa đo khúc xạ khách quan (§1.3). */
   objective: ObjectiveRefraction | null
+  /** Tầng thử kính chủ quan; tùy chọn để tương thích doc migrate cũ. */
+  subjective?: SubjectiveRefraction | null
   finalRx: FinalRefraction
   lensType: LensType
   /** Tên dòng tròng cụ thể (Myopia_Control/Other). */
@@ -466,6 +480,7 @@ export interface ShareTokenHistoryItem {
   visitDate: IsoDate
   diagnoses: string[]
   finalRx: FinalRefraction | null
+  lensType?: LensType | null
 }
 
 /** Snapshot chỉ-đọc để bệnh nhân xem qua QR, không cần đăng nhập. */
@@ -481,7 +496,12 @@ export interface ShareTokenPayload {
     iop?: IntraocularPressure | null
     /** Tóm tắt khám thực thể dạng chữ; không phải toàn bộ 9 bộ phận. */
     examSummary?: string
+    oldRx?: OldRefraction | null
+    objective?: ObjectiveRefraction | null
+    subjective?: SubjectiveRefraction | null
     finalRx: FinalRefraction | null
+    /** Thông số Áp tròng / Ortho-K — in trên Đơn kính, Bệnh án và Portal. */
+    contactLensSpec?: ContactLensSpec | null
     prescriptionItems: PrescriptionItem[]
     /** Hướng xử trí — hiện ở thẻ Chẩn đoán/Hướng xử trí/Hẹn tái khám. */
     treatmentPlan: string

@@ -1369,6 +1369,7 @@ describe('lookup-001: share_tokens bổ sung cho Cổng tra cứu', () => {
     for (const patient of [
       { ...base.payload.patient, address: '123 Lê Lợi' },
       { ...base.payload.patient, nationalId: '012345678901' },
+      { ...base.payload.patient, secondaryPhone: '0987654321' },
       {
         ...base.payload.patient,
         guardian: { name: 'Mẹ', relation: 'Mẹ', phone: '0987654321' },

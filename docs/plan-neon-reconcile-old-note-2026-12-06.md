@@ -201,6 +201,8 @@ Dưới đây là bản đối chiếu thiết kế (lượt 4 — vòng review 
 
 ## 4. Mục B6 — Auth Persistence vs Offline (plan sửa đổi đầy đủ)
 
+> **LỖI THỜI từ 6/12/2026: hệ thống online-only, mất điện/mất mạng là dừng khám.** Toàn bộ đoạn `pendingWrites`, mở khóa offline PBKDF2, sync hàng đợi và xóa IndexedDB dưới đây chỉ còn giá trị lịch sử; code hiện tại khóa thao tác khi mất mạng và chỉ mở khóa App Lock khi online.
+
 1. **Đổi Staff sang `browserLocalPersistence`:**
    - **[firebaseClient/index.ts](file:///home/thebom/openchamber/workspace/pk-mat/src/core/firebaseClient/index.ts):** Khởi tạo `auth` bằng `initializeAuth(app, { persistence: [indexedDBLocalPersistence, browserLocalPersistence] })` (hoặc giữ `getAuth(app)` + gọi tường minh `setPersistence(auth, browserLocalPersistence)` một lần lúc init). Cung cấp thêm 2 helper tập trung:
      - `hasPendingWritesNow(timeoutMs = 1500): Promise<boolean>` — chạy `Promise.race([waitForPendingWrites(db).then(() => false), delay(timeoutMs).then(() => true)])` (nếu `!navigator.onLine` trả về `true` ngay nếu có local mutation chưa được xác nhận).
@@ -286,6 +288,7 @@ Tổng cộng **7 vị trí** cần dọn trong 2 file thiết kế/plan (code [
   - `test/unit/printEngine.test.ts`: Truyền fixture đầy đủ PII (`phone`, `address`, `nationalId`, `guardian.*`, `internalDoctorNote`) vào cả 3 builder với `mode: 'portal'` → assert HTML đầu ra **không chứa** bất kỳ giá trị hay nhãn PII nào kể trên; chạy lại với `mode: 'clinic'` → assert CÓ SĐT/địa chỉ/giám hộ nhưng **vẫn không chứa** `internalDoctorNote`.
 
 ### 6.3. Nút "Tạo / Copy link QR" riêng & Gia hạn 90 ngày trên cùng token
+> **LỖI THỜI từ 6/12/2026: hệ thống online-only, mất điện/mất mạng là dừng khám.** Đoạn “cấp bù link Zalo cho ca từng in khi mất mạng / in offline” dưới đây không còn áp dụng; mất mạng thì không in và không sinh token.
 - **Vị trí & Quyền:** Đặt khối **"Link & Mã QR tra cứu"** độc lập ngay trên thanh thao tác của `VisitWorkspace` (`/#/clinic/:encounterId`) — tách hẳn nút **In A4** — và đặt nút nhanh tương ứng trên từng dòng lượt khám đã hoàn tất ở Dashboard. Chỉ `isStaff()` thấy/bấm được; tự disable khi `!online` kèm chú thích *"Cần kết nối mạng để tạo/gia hạn link QR"*.
 - **Cấp bù link Zalo cho ca từng in khi mất mạng:**
   - Lúc in offline: **không sinh token** (ẩn QR, in khung thông báo ngoại tuyến theo chốt §7(f7)).

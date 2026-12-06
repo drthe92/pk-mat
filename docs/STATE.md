@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-06 13:55 UTC (migrate-002)
+Cập nhật: 2026-12-06 15:20 UTC (print-fix-001)
 
 ## Đã xong
 
@@ -328,6 +328,15 @@ Cập nhật: 2026-12-06 13:55 UTC (migrate-002)
     (doc id = encounterId) và `lensType` bắt buộc enum; doc migrate-002 dùng id
     riêng + `lensType` có thể null. Cần chốt trước khi viết lớp ghi thật.
 
+- **print-fix-001 (2026-12-06 15:20 UTC):** sửa bản in A4 theo review Neon lượt 5 + 6 quyết định user 6/12.
+  - **Chốt bản in (áp dụng đúng):** (1) Đơn kính **bảng ngang** Hàng=OD/OS, Cột=SPH/CYL/AXIS/[ADD]/[Prism]/VA + dòng PD gộp; (2) bản giao BN **ẩn bộ phận chưa khám**, bản lưu nội bộ hiện đủ 9 (checkbox “Bản lưu nội bộ” trên ClinicPage); (3) **QR góc trên phải header** 30mm (≥26mm) + dòng “Link hết hạn sau N ngày (đến DD/MM/YYYY)”; (4) khúc xạ đầy đủ Old/Objective/Subjective/Final + lịch sử ≤5, cho tràn trang 2; (5) CCCD giám hộ tùy chọn; (6) đủ 4 tầng Subjective gập/mở.
+  - **P0:** Đơn thuốc có **Chẩn đoán** + hẹn tái khám + câu “Mang theo đơn này khi tái khám”; tuổi/số tháng tuổi trên cả 3 giấy; **VA đủ 4 hàng UC/CC/PH/BCVA** trên Bệnh án + Portal; **thông số Áp tròng/Ortho-K** (BC/DIA/Hãng/Lịch đeo) lên Đơn kính/Bệnh án/Portal (qua `ShareTokenPayload`); **PD một lần dạng “62 mm”**, **AXIS nguyên + °**; truyền `lensTypeNote`; ô `generalAdvice` ≤1000 ký tự (bỏ hard-code `''`); **chỉ 1 lần `window.print()`** sau `document.fonts.ready`; CSS ngắt trang (bỏ `section`, giữ `tr/.patient/.footer/.sign/.qr/.allergy-box`, thêm `thead` lặp).
+  - **P0 #3 đã có từ f80ba6f:** `formatTokenExpiryText` + `tokenTtlDays` đã truyền đủ ở 3 handler ClinicPage và LookupPage; task này chỉ kiểm chứng, không sửa lại.
+  - **P1:** dòng “Ngày DD tháng MM năm YYYY” + khoảng ký 22mm; tải sẵn `clinicInfo` khi mở workspace, chặn in nếu null; khối **Hành chính BN** (dị ứng/tiền sử/CCCD/SĐT phụ/địa chỉ) + ô `followUpNote`; hẹn tái khám + `encounterCode` lên Đơn kính; `rxSummaryBlock` đủ Old/Objective/Subjective/ADD/PD/Prism/CL + lịch sử ≤5; `listRxHistory` kèm `lensType` + đọc chẩn đoán từ `encounters`; nới SPH [-30,+30], CYL [-12,+12], chuẩn hóa AXIS 0→180, bỏ axis khi cyl null/0, ADD_MIN 0.5, thêm Cycloplegic + tên thuốc, `trialNote`, cảnh báo mềm thiếu Objective; nút “Bình thường”/“Tất cả bình thường” + gộp `summarizeExam`; IOP ẩn khi chưa đo + cảnh báo >21 (Cao)/<6 (Thấp); chẩn đoán in rõ (OD)/(OS)/(Hai mắt); nút **In trọn bộ (A4)** dùng chung 1 token QR, bọc `<article class="print-doc">`.
+  - **P2:** in Cân nặng lên Bệnh án khi <72 tháng hoặc có số; Rules chặn `secondaryPhone` trong payload; lề `12mm 15mm 14mm 15mm`; số lượng thuốc 1..9 đệm `01..09`; khung Dị ứng viền đậm; nhãn “Hướng xử trí & Tư vấn”; chỉ in Hẹn tái khám khi có dữ liệu; LookupPage dùng `expiryText` (không còn `formatDate`).
+  - **Dọn offline:** `getClinicInfo` không còn nuốt lỗi offline (ném `ClinicError('offline')`); 3 chỗ in ở ClinicPage dùng `clinicInfo` tải sẵn và dừng in nếu null; comment offline cũ đã chỉnh; gắn nhãn **LỖI THỜI 6/12/2026** vào các mục offline trong 3 file plan/design.
+  - **Test:** **137 unit** (131 cũ + 6 mới cho tuổi/chẩn đoán/bảng ngang/VA 4 hàng/CL+lịch sử/in trọn bộ) và **64 Rules** pass trên Emulator (JRE Temurin 21 `/tmp/opencode/jdk-21.0.13.1+2-jre`, cổng 18080). `lint` 0 lỗi, `typecheck` 0 lỗi, `build` pass. Chưa in thử giấy thật (theo checklist §6 review).
+
 ## Chưa xong
 
 - Dell5468 không có Java hệ thống; Rules test chạy được bằng JRE Temurin 21
@@ -406,3 +415,8 @@ Cập nhật: 2026-12-06 13:55 UTC (migrate-002)
 - print-001 không phát sinh câu hỏi kiến trúc mới. Chỉ còn việc in thử PDF thật
   trên Chrome/máy in A4 để chốt lề và ngắt trang (môi trường agent không có
   trình duyệt đồ họa).
+- print-fix-001: **viện dẫn pháp lý chưa chắc** giữ nguyên hành vi hiện tại, cần
+  bác sĩ/Muse xác nhận trước khi đổi: (a) số hiệu Mẫu/Phụ lục của TT 32/2023
+  cho bệnh án ngoại trú; (b) quy tắc đệm `0` cho thuốc kiểm soát đặc biệt (task
+  chỉ áp dụng đệm `0` cho thuốc thường); (c) câu chữ chính xác về tuổi/số tháng
+  tuổi và Chẩn đoán trên đơn theo TT 52/2017 (đã áp dụng theo hướng dẫn review).

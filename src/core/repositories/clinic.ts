@@ -45,6 +45,7 @@ import type {
   EncounterStatus,
   EyeFindings,
   Gender,
+  Guardian,
   IntraocularPressure,
   IsoDate,
   Medicine,
@@ -323,6 +324,73 @@ export async function createPatient(
 }
 
 /* ------------------------------------------------------------------ */
+/* Hành chính bệnh nhân (Khối A)                                       */
+/* ------------------------------------------------------------------ */
+
+export interface PatientAdminInput {
+  allergies?: string
+  medicalHistory?: string | null
+  nationalId?: string | null
+  secondaryPhone?: string | null
+  address?: string | null
+  guardian?: Guardian | null
+}
+
+/** Sửa hành chính BN: dị ứng, tiền sử, CCCD, SĐT phụ, địa chỉ, giám hộ. */
+export async function updatePatientAdmin(
+  patientId: string,
+  input: PatientAdminInput,
+): Promise<PatientWithId> {
+  currentUser()
+  const { db } = getFirebaseClient()
+  const patientRef = doc(db, 'patients', patientId)
+
+  const secondaryPhoneRaw = (input.secondaryPhone ?? '').trim()
+  const secondaryPhone = secondaryPhoneRaw
+    ? normalizePhone(secondaryPhoneRaw)
+    : null
+  if (secondaryPhone && !/^0[0-9]{9}$/.test(secondaryPhone)) {
+    throw new ClinicError(
+      'invalid_input',
+      'SĐT phụ không hợp lệ (10 số, bắt đầu bằng 0).',
+    )
+  }
+  const nationalId = (input.nationalId ?? '').trim()
+  if (nationalId && !/^([0-9]{9}|[0-9]{12})$/.test(nationalId)) {
+    throw new ClinicError(
+      'invalid_input',
+      'CCCD/Định danh phải là 9 hoặc 12 chữ số.',
+    )
+  }
+
+  const patch = {
+    allergies: (input.allergies ?? '').trim(),
+    medicalHistory: (input.medicalHistory ?? '').trim() || null,
+    nationalId: nationalId || null,
+    secondaryPhone,
+    address: (input.address ?? '').trim() || null,
+    ...(input.guardian !== undefined ? { guardian: input.guardian } : {}),
+    updatedAt: serverTimestamp(),
+  }
+
+  try {
+    const snapshot = await getDoc(patientRef)
+    if (!snapshot.exists()) {
+      throw new ClinicError('not_found', 'Không tìm thấy hồ sơ bệnh nhân.')
+    }
+    await updateDoc(patientRef, patch)
+    return {
+      ...(snapshot.data() as Patient),
+      ...patch,
+      id: patientId,
+    } as unknown as PatientWithId
+  } catch (error) {
+    if (error instanceof ClinicError) throw error
+    throw mapFirestoreError(error)
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* Lượt khám + hàng đợi                                                */
 /* ------------------------------------------------------------------ */
 
@@ -477,6 +545,7 @@ export interface EncounterPatch {
   internalDoctorNote?: string
   weightKg?: number | null
   followUpDate?: IsoDate | null
+  followUpNote?: string
   status?: EncounterStatus
   hasRefraction?: boolean
   hasPrescription?: boolean
@@ -544,6 +613,7 @@ export async function saveEncounter(
 export async function savePrescription(
   encounterId: string,
   items: PrescriptionItem[],
+  generalAdvice = '',
 ): Promise<void> {
   const user = await requireDoctor()
   const { db } = getFirebaseClient()
@@ -572,7 +642,7 @@ export async function savePrescription(
       doctorUid: user.uid,
       doctorName: user.displayName || user.email || 'Bác sĩ',
       items,
-      generalAdvice: '',
+      generalAdvice: generalAdvice.trim().slice(0, 1000),
       updatedAt: serverTimestamp(),
       updatedBy: user.uid,
     }

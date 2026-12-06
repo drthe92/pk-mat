@@ -9,6 +9,7 @@
  */
 
 import type {
+  ContactLensSpec,
   Diagnosis,
   Encounter,
   EncounterExam,
@@ -17,9 +18,12 @@ import type {
   IntraocularPressure,
   IsoDate,
   LensType,
+  ObjectiveRefraction,
+  OldRefraction,
   PrescriptionItem,
   ShareTokenHistoryItem,
   ShareTokenPayload,
+  SubjectiveRefraction,
   VisualAcuity,
 } from '../../types/firestore'
 
@@ -36,26 +40,51 @@ const EXAM_LABELS: Array<[keyof EyeFindings, string]> = [
   ['motilityOrbit', 'Vận nhãn & Hốc mắt'],
 ]
 
-function summarizeEye(findings: EyeFindings | null | undefined): string {
-  if (!findings) return ''
-  return EXAM_LABELS.map(([key, label]) => {
-    const value = (findings[key] ?? '').trim()
-    return value === '' ? '' : `${label}: ${value}`
-  })
-    .filter((line) => line !== '')
-    .join('; ')
+function isNormal(value: string): boolean {
+  const normalized = value.trim().toLowerCase()
+  return normalized === 'bình thường' || normalized === 'bt'
 }
 
-/** Tóm tắt khám thực thể dạng chữ ngắn gọn (không phải toàn bộ 9 bộ phận). */
+/**
+ * Tóm tắt khám thực thể gộp gọn như `examBlock` của bản in:
+ * liệt kê bất thường trước, gom các bộ phận bình thường cả 2 mắt thành 1 câu,
+ * không gộp bộ phận bỏ trống vào "Bình thường".
+ */
 export function summarizeExam(
   exam: EncounterExam | null | undefined,
 ): string {
   if (!exam) return ''
+  const rows = EXAM_LABELS.map(([key, label]) => ({
+    label,
+    od: (exam.od[key] ?? '').trim(),
+    os: (exam.os[key] ?? '').trim(),
+  }))
+  const entered = rows.filter((row) => row.od !== '' || row.os !== '')
+  const abnormal = entered.filter(
+    (row) => !(isNormal(row.od) && isNormal(row.os)),
+  )
+  const normalBoth = rows.filter(
+    (row) => isNormal(row.od) && isNormal(row.os),
+  )
+
   const parts: string[] = []
-  const od = summarizeEye(exam.od)
-  const os = summarizeEye(exam.os)
-  if (od) parts.push(`OD: ${od}`)
-  if (os) parts.push(`OS: ${os}`)
+  if (abnormal.length > 0) {
+    parts.push(
+      abnormal
+        .map(
+          (row) =>
+            `${row.label}: OD ${row.od || '—'}; OS ${row.os || '—'}`,
+        )
+        .join('; '),
+    )
+  }
+  if (normalBoth.length > 0) {
+    parts.push(
+      `Bình thường cả 2 mắt: ${normalBoth
+        .map((row) => row.label)
+        .join(', ')}`,
+    )
+  }
   if (exam.otherFindings?.trim()) {
     parts.push(`Khác: ${exam.otherFindings.trim()}`)
   }
@@ -64,6 +93,10 @@ export function summarizeExam(
 
 export interface BuildSharePayloadInput {
   encounter: Encounter
+  oldRx?: OldRefraction | null
+  objective?: ObjectiveRefraction | null
+  subjective?: SubjectiveRefraction | null
+  contactLensSpec?: ContactLensSpec | null
   finalRx: FinalRefraction | null
   lensType?: LensType | null
   lensTypeNote?: string
@@ -113,7 +146,11 @@ export function buildSharePayload(
       va: input.va ?? encounter.va ?? null,
       iop: input.iop ?? encounter.iop ?? null,
       examSummary: summarizeExam(input.exam ?? encounter.exam),
+      oldRx: input.oldRx ?? null,
+      objective: input.objective ?? null,
+      subjective: input.subjective ?? null,
       finalRx: input.finalRx,
+      contactLensSpec: input.contactLensSpec ?? null,
       prescriptionItems,
       treatmentPlan: input.treatmentPlan ?? encounter.treatmentPlan ?? '',
       weightKg: includeWeight

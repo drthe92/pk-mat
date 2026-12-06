@@ -3,6 +3,8 @@
 Ngày: 2026-12-06 | Nguồn: agy `gemini-4-neon-high`, `--mode plan`, `--output-format text`, text thuần, không viết code.
 Log gốc: `pk-mat-design-neon-gap.log`. Prompt: `pk-mat-design-neon-gap.prompt.md`.
 
+> **LỖI THỜI từ 6/12/2026: hệ thống online-only — mất điện/mất mạng là dừng khám.** Mọi đoạn trong file này nhắc offline-tolerant, `pendingWrites`, `persistentMultipleTabManager`, `prefetchClinicCache`, `clearIndexedDbPersistence`, precache PWA, “ẩn QR khi offline”, Walk-in offline chỉ còn giá trị lịch sử; code hiện tại khóa thao tác ghi/in khi mất mạng.
+
 ## Cách đọc
 
 - **Mục 0–8 dưới đây TOÀN BỘ LÀ PLAN MỚI** (lượt 3): bảng rà soát khoảng trống, đặc tả chi tiết khám/khúc xạ, layout in A4, cổng tra cứu, runbook Firestore/subdomain/deploy, plan vá hẹp hệ cũ, tiêu chí nghiệm thu từng module, hòa giải mâu thuẫn, khoảng trống vận hành + cần quyết.
@@ -39,7 +41,7 @@ Dưới đây là bản **rà soát khoảng trống, hòa giải mâu thuẫn v
 Bố cục 1 màn hình cho 1 bác sĩ làm cả tiếp đón + khám + khúc xạ:
 - **Thanh đầu trang:**
   - Ô **Tìm bệnh nhân nhanh** (nhập SĐT hoặc tên không dấu, debounce 200ms).
-  - Nút chính **"+ Tiếp nhận trực tiếp (Walk-in)"** (hoạt động cả khi offline).
+  - Nút chính **"+ Tiếp nhận trực tiếp (Walk-in)"** (hoạt động cả khi offline). **[LỖI THỜI 6/12/2026: online-only — mất mạng là khóa nút.]**
   - Chỉ báo trạng thái kết nối: `Online` (xanh) / `Đang đồng bộ...` (xanh dương) / `Ngoại tuyến — N thay đổi chờ đồng bộ` (vàng).
 - **Khối 1 — Lịch hẹn hôm nay (`appointments` có `scheduledDate == hôm nay`, sắp theo `scheduledSlot ASC`):**
   - Mỗi hàng hiện: Giờ slot, Tên khách, SĐT, Ghi chú, Badge trạng thái (`booked | checked_in | completed | cancelled | no_show`).
@@ -55,7 +57,7 @@ Bố cục 1 màn hình cho 1 bác sĩ làm cả tiếp đón + khám + khúc x�
   2. Nếu có **≥ 1 hồ sơ trùng SĐT** (VD: bố + 2 con dùng chung 1 SĐT): hiển thị danh sách chọn gồm `Họ tên | Ngày sinh (Tuổi) | Giới tính | Lần khám gần nhất`, nút **"Chọn bệnh nhân này"** cho từng người, và nút **"+ Tạo thành viên mới dùng chung SĐT"**.
   3. Nếu có **0 hồ sơ**: mở ngay form tạo `patient` mới điền sẵn `fullName`, `phone`, `dob` (nếu có).
   4. Xác nhận → chạy `writeBatch` nguyên tử: tạo `encounters/{newId}` (`status: 'in_progress'`, `appointmentId`, `patientId`, `patientSnapshot`, `queueOrder: Date.now()`, `version: 1`) + cập nhật `appointments/{id}` (`patientId`, `encounterId: newId`, `status: 'checked_in'`) → chuyển thẳng vào `/#/clinic/visit/:newId`.
-- **Tiếp nhận trực tiếp (`Walk-in`, chạy được cả offline):**
+- **Tiếp nhận trực tiếp (`Walk-in`, chạy được cả offline):** **[LỖI THỜI 6/12/2026: online-only — bỏ nhánh offline/cache local.]**
   - Mở cùng modal tìm theo SĐT/tên (trên cache local nếu offline) hoặc tạo `patient` mới → dùng `setDoc` (KHÔNG dùng transaction, KHÔNG đụng `slot_counters`) tạo `encounters/{newId}` với `appointmentId: null`, `status: 'in_progress'` → mở thẳng `/#/clinic/visit/:newId`.
 
 ### 1.3. Unified Visit Workspace (`/#/clinic/visit/:encounterId`)
@@ -167,8 +169,8 @@ Thứ tự nhập từ trên xuống:
   - Quyền chuyển trạng thái: chỉ `isStaff()`.
 - **`version` (Optimistic Locking) vs Pessimistic Locking:**
   - **BỎ** pessimistic locking (không khóa hồ sơ khi mở).
-  - **GIỮ** trường `version` (số nguyên, khởi tạo `1`, tăng `+1` mỗi lần lưu) trên `encounters`, `refractions`, `prescriptions` để phát hiện ghi đè nhầm ở tầng client (KHÔNG ép check trong `runTransaction` để không phá khả năng lưu offline).
-  - **Xử lý 2 tab trên cùng 1 máy:** Bật `persistentMultipleTabManager` trong Firestore SDK để các tab dùng chung 1 IndexedDB nhất quán và lắng nghe `onSnapshot` của chính encounter đang mở. Nếu `snapshot.version > localLoadedVersion` khi người dùng đang có thay đổi chưa lưu → hiện banner cảnh báo *"Hồ sơ vừa được cập nhật ở tab/thiết bị khác lúc HH:mm"* với 2 nút **"Tải bản mới nhất"** hoặc **"Giữ bản đang nhập và ghi đè"**.
+  - **GIỮ** trường `version` (số nguyên, khởi tạo `1`, tăng `+1` mỗi lần lưu) trên `encounters`, `refractions`, `prescriptions` để phát hiện ghi đè nhầm ở tầng client (KHÔNG ép check trong `runTransaction` để không phá khả năng lưu offline). **[LỖI THỜI 6/12/2026: lý do “lưu offline” không còn; online-only.]**
+  - **Xử lý 2 tab trên cùng 1 máy:** Bật `persistentMultipleTabManager` trong Firestore SDK để các tab dùng chung 1 IndexedDB nhất quán và lắng nghe `onSnapshot` của chính encounter đang mở. Nếu `snapshot.version > localLoadedVersion` khi người dùng đang có thay đổi chưa lưu → hiện banner cảnh báo *"Hồ sơ vừa được cập nhật ở tab/thiết bị khác lúc HH:mm"* với 2 nút **"Tải bản mới nhất"** hoặc **"Giữ bản đang nhập và ghi đè"**. **[LỖI THỜI 6/12/2026: đã gỡ Firestore offline persistence; so sánh `version` vẫn giữ nhưng không dựa IndexedDB.]**
 
 ### 1.5. Quản lý danh mục thuốc (`/#/clinic/medicines`)
 - Chỉ `isStaff()` truy cập. Hiển thị toàn bộ 61 thuốc đã import (tải 1 lần vào bộ nhớ, lọc tức thì trên client).
@@ -181,7 +183,7 @@ Thứ tự nhập từ trên xuống:
 
 ### 2.1. Quy chuẩn kỹ thuật chung (`@media print`)
 - **Khổ giấy & lề:** `@page { size: A4 portrait; margin: 12mm 15mm 14mm 15mm; }`.
-- **Font tiếng Việt:** Đóng gói sẵn font không chân hỗ trợ đầy đủ dấu tiếng Việt (khuyến nghị **Be Vietnam Pro** hoặc **Inter** subset `vietnamese + latin` dạng `.woff2` trong `public/fonts/`, precache bởi PWA Service Worker — không tải CDN ngoài). Cỡ chữ chuẩn `10.5pt` (`line-height: 1.4`), tiêu đề phiếu `15pt bold`, chú thích `8.5pt`.
+- **Font tiếng Việt:** Đóng gói sẵn font không chân hỗ trợ đầy đủ dấu tiếng Việt (khuyến nghị **Be Vietnam Pro** hoặc **Inter** subset `vietnamese + latin` dạng `.woff2` trong `public/fonts/`, precache bởi PWA Service Worker — không tải CDN ngoài). **[LỖI THỜI 6/12/2026: không cần precache offline; font đóng gói tĩnh vẫn giữ.]** Cỡ chữ chuẩn `10.5pt` (`line-height: 1.4`), tiêu đề phiếu `15pt bold`, chú thích `8.5pt`.
 - **Tối ưu máy in laser đen trắng:** Đường kẻ mảnh `#333`/`#999`, nền tiêu đề bảng xám nhạt `#f3f4f6`, không dựa vào màu sắc để phân biệt nội dung.
 - **Header chung (lấy động từ `clinic_config/schedule.clinicInfo`, không hard-code):**
   - Trái (75%): **Tên phòng khám** (in hoa đậm), Địa chỉ, SĐT, Giờ làm việc, Website (`pk.matcauvong.com`).
@@ -234,7 +236,8 @@ Thứ tự nhập từ trên xuống:
    6. Footer chữ ký bác sĩ + ghi chú *"Mang theo đơn này khi tái khám"*. *(Không in lịch sử khám cũ trên Đơn thuốc để nhà thuốc đọc gọn; BN xem lịch sử qua QR).*
 
 ### 2.3. In offline & Xử lý in lại / in nhầm
-- **In khi offline (CHỐT 1 CÁCH DUY NHẤT):** **Ẩn mã QR SVG**, thay bằng khung nét đứt `26×26mm` chứa chữ *"In ngoại tuyến — Không có mã QR tra cứu"*. Không in QR chứa token chưa sync để tránh tình huống BN quét ngay bằng 4G thấy báo lỗi.
+> **LỖI THỜI từ 6/12/2026: hệ thống online-only, mất điện/mất mạng là dừng khám.** Mục “in khi offline / ẩn QR offline” dưới đây không còn áp dụng; mất mạng thì khóa nút In và báo lỗi.
+- **In khi offline (CHỐT 1 CÁCH DUY NHẤT):** **Ẩn mã QR SVG**, thay bằng khung nét đứt `26×26mm` chứa chữ *"In ngoại tuyến — Không có mã QR tra cứu"*. Không in QR chứa token chưa sync để tránh tình huống BN quét ngay bằng 4G thấy báo lỗi. **[LỖI THỜI 6/12/2026 — không còn nhánh in offline.]**
 - **In lại bình thường:** Nếu lượt khám đã có token đang active (`revoked == false && expiresAt > now`), **tái sử dụng token đó** và tự refresh `payload` (nếu dữ liệu vừa sửa), không tạo nhiều token trùng lặp.
 - **In nhầm BN / lộ tờ đơn:** Bấm **"Thu hồi cũ & In mã QR mới"** → đặt `revoked: true, revokedAt: serverTimestamp()` trên token cũ, tạo `tokenId` mới hoàn toàn rồi in lại.
 
@@ -390,10 +393,10 @@ Thứ tự nhập từ trên xuống:
 | Module | Ca kiểm thử bắt buộc & Tiêu chí đạt |
 |---|---|
 | **1. Đặt lịch (`book`)** | • Bắn đồng thời **10 yêu cầu** vào cùng 1 slot trống → **đúng 3 thành công, 7 bị từ chối** (`slot_counters.count == 3`).<br>• Đặt vào ngày có `schedule_overrides.isClosed == true` hoặc slot trong `closedSlots` → bị từ chối ở cả UI và Rules.<br>• Đặt quá `+7 ngày` hoặc slot đã qua giờ → bị Rules chặn.<br>• Khách tự hủy lịch **trước giờ hẹn** → `appointments.status == 'cancelled'`, `slot_counters.count` giảm đúng `1`.<br>• Khách tự hủy **sau giờ hẹn** hoặc hủy lịch của UID khác → bị Rules từ chối.<br>• Anonymous thử `list` bảng `appointments` hoặc `get` lịch người khác → 100% bị từ chối. |
-| **2. Tiếp nhận & Dashboard (`clinic`)** | • Check-in lịch hẹn có 2 BN trùng SĐT → hiện modal chọn đúng người, ghi đồng bộ `appointments.patientId/encounterId/status='checked_in'` và tạo `encounters` `in_progress`.<br>• Tạo BN `< 72 tháng` bỏ trống giám hộ → bị chặn ở cả Zod UI lẫn Firestore Rules.<br>• Walk-in tạo encounter **khi ngắt mạng** → tạo thành công, không đụng `slot_counters`, tự sync khi có mạng lại.<br>• Lịch `booked` quá giờ 30 phút hiện cảnh báo vàng; bấm `No-show` không hoàn counter.<br>• Mở 2 tab cùng lúc: tạo encounter ở tab 1 → hiện trên Dashboard tab 2 trong `< 2 giây`. |
-| **3. Khám lâm sàng & Kê đơn (`clinic`)** | • Lưu VA `"10/10"`, `"5/10"`, `"ĐNT 2m"`, `"ST(+)"` → kiểm tra trực tiếp Firestore Console: **100% kiểu `string`**, 0 Date.<br>• Nhập IOP `-1` hoặc `95`, hoặc lưu đơn thuốc thiếu liều/số lượng `0` → bị chặn.<br>• Kê đơn 3 thuốc → sửa 1 dòng + xóa 1 dòng → lưu atomic, kiểm tra doc `prescriptions/{id}` khớp 100%.<br>• **Test offline trọn ca:** tắt Wi-Fi, nhập đủ khám + đơn thuốc + bấm Hoàn tất → badge vàng hiện đúng số chờ đồng bộ → bật mạng lại → tự sync lên Firestore đủ 100% trường.<br>• Mở cùng 1 encounter trên 2 tab, sửa lệch nhau → hiện cảnh báo `version`, không ghi đè âm thầm. |
+| **2. Tiếp nhận & Dashboard (`clinic`)** | • Check-in lịch hẹn có 2 BN trùng SĐT → hiện modal chọn đúng người, ghi đồng bộ `appointments.patientId/encounterId/status='checked_in'` và tạo `encounters` `in_progress`.<br>• Tạo BN `< 72 tháng` bỏ trống giám hộ → bị chặn ở cả Zod UI lẫn Firestore Rules.<br>• Walk-in tạo encounter **khi ngắt mạng** → tạo thành công, không đụng `slot_counters`, tự sync khi có mạng lại. **[LỖI THỜI 6/12/2026: online-only — mất mạng là dừng, không tạo offline.]**<br>• Lịch `booked` quá giờ 30 phút hiện cảnh báo vàng; bấm `No-show` không hoàn counter.<br>• Mở 2 tab cùng lúc: tạo encounter ở tab 1 → hiện trên Dashboard tab 2 trong `< 2 giây`. |
+| **3. Khám lâm sàng & Kê đơn (`clinic`)** | • Lưu VA `"10/10"`, `"5/10"`, `"ĐNT 2m"`, `"ST(+)"` → kiểm tra trực tiếp Firestore Console: **100% kiểu `string`**, 0 Date.<br>• Nhập IOP `-1` hoặc `95`, hoặc lưu đơn thuốc thiếu liều/số lượng `0` → bị chặn.<br>• Kê đơn 3 thuốc → sửa 1 dòng + xóa 1 dòng → lưu atomic, kiểm tra doc `prescriptions/{id}` khớp 100%.<br>• **Test offline trọn ca:** tắt Wi-Fi, nhập đủ khám + đơn thuốc + bấm Hoàn tất → badge vàng hiện đúng số chờ đồng bộ → bật mạng lại → tự sync lên Firestore đủ 100% trường. **[LỖI THỜI 6/12/2026: thay bằng “tắt mạng → mọi nút lưu/in khóa + banner đỏ”.]**<br>• Mở cùng 1 encounter trên 2 tab, sửa lệch nhau → hiện cảnh báo `version`, không ghi đè âm thầm. |
 | **4. Khúc xạ (`refraction`)** | • Nút "Tải Old Rx từ lần trước" đổ đúng thông số Final Rx gần nhất.<br>• Nhập `cyl = -0.75` bỏ trống `axis` → bị chặn; nhập `sph = -1.10` (không chia hết `0.25`) → bị chặn.<br>• Kiểm tra đủ **8 giá trị `lensType`**: ẩn/hiện đúng `ADD`, `PD`, `contactLensSpec`, `lensTypeNote`.<br>• Lưu Final Rx khi chưa có Objective → hiện cảnh báo mềm và cho phép xác nhận lưu. |
-| **5. In A4 (`print`)** | • In thật trên **máy in tại phòng khám** đủ 3 loại (Bệnh án, Đơn kính, Đơn thuốc) + 1 đơn thuốc dài **12 dòng (> 1 trang)**: đúng khổ A4, không cắt lề, 0 lỗi dấu tiếng Việt, không xé đôi dòng thuốc/khối chữ ký, lịch sử tóm tắt hiện đúng ≤ 5 lần.<br>• QR `26×26mm` in ra giấy sắc nét, quét được ngay.<br>• Ngắt mạng rồi bấm In → ẩn mã QR và hiện đúng khung thông báo ngoại tuyến. |
+| **5. In A4 (`print`)** | • In thật trên **máy in tại phòng khám** đủ 3 loại (Bệnh án, Đơn kính, Đơn thuốc) + 1 đơn thuốc dài **12 dòng (> 1 trang)**: đúng khổ A4, không cắt lề, 0 lỗi dấu tiếng Việt, không xé đôi dòng thuốc/khối chữ ký, lịch sử tóm tắt hiện đúng ≤ 5 lần.<br>• QR `26×26mm` in ra giấy sắc nét, quét được ngay.<br>• Ngắt mạng rồi bấm In → ẩn mã QR và hiện đúng khung thông báo ngoại tuyến. **[LỖI THỜI 6/12/2026: ngắt mạng → khóa nút In + báo mất kết nối.]** |
 | **6. Cổng tra cứu (`lookup`)** | • Quét mã QR in giấy bằng **điện thoại thật iOS (Safari) + Android (Chrome)** qua mạng 4G: tải xong `< 3 giây`, hiển thị đúng hồ sơ + lịch sử ≤ 10 lần, **0 lộ SĐT/CCCD/địa chỉ**.<br>• Bấm "In / Lưu PDF" trên cả iOS & Android ra bản PDF rõ chữ.<br>• Đơn kính chọn gia hạn **90 ngày** hiển thị đúng hạn `+90 ngày`.<br>• Bác sĩ bấm **Thu hồi** → tải lại trên điện thoại bị chặn ngay lập tức.<br>• Token hết hạn / sai 1 ký tự → bị Rules chặn, hiện đúng màn hình thông báo; thử `list` trên `share_tokens` → 100% bị chặn. |
 | **7. Migration (`migrate`)** | • Chạy trên dữ liệu thật (8 BN, 10 enc, 8 appt, 7 refr, 2 rx, 61 thuốc): khớp **100%** số lượng (giữ cả bản ghi test, ca `Examining` dở → `in_progress`).<br>• 0 bản ghi mồ côi; 0 trường VA dạng Date; đối chiếu mắt **100%** thông số khớp `.xlsx` backup.<br>• Mở & in A4 cho 1 hồ sơ cũ có 5 trường `null` không crash.<br>• Chạy lại script lần 2 (idempotent) → tổng số doc không tăng thêm 1 bản ghi nào. |
 | **8. Quản trị thuốc & lịch nghỉ** | • Tìm kiếm không dấu trong 61 thuốc `< 100ms`; thêm/sửa/vô hiệu hóa 1 thuốc không hỏng đơn lịch sử.<br>• Bật `isClosed = true` cho ngày đã có lịch đặt → hiện danh sách SĐT khách bị ảnh hưởng và chặn đặt mới ngay lập tức trên `/#/book`. |
@@ -424,7 +427,7 @@ Thứ tự nhập từ trên xuống:
 | **(f4)** | Hosting `pk.matcauvong.com`: GitHub Pages + `dell5468` (Phần A) vs Firebase Hosting (Phần B §6/§7). | **Chốt GitHub Pages** (Cloudflare CNAME → `<user>.github.io`) + bản sao tĩnh trên `dell5468`. **Không dùng Firebase Hosting.** | Phần B §6(4), §7(Hosting). |
 | **(f5)** | Routing URL: HashRouter tiếng Anh (Phần A) vs path History tiếng Việt (Phần B §5/§8). | **Chốt HashRouter** với bộ route cố định: `/#/book`, `/#/lookup?t=...`, `/#/login`, `/#/clinic`, `/#/clinic/visit/:encounterId`, `/#/clinic/patients`, `/#/clinic/patients/:patientId`, `/#/clinic/medicines`, `/#/clinic/schedule`, `/#/clinic/tokens`. | Phần B §5, §8. |
 | **(f6)** | Khóa xung đột: `version` optimistic locking (Phần A §3/§7) vs bỏ pessimistic locking (Phần B §8). | **Bỏ pessimistic locking; GIỮ `version` (int)** kiểm tra mềm phía client qua `onSnapshot` (không chặn lưu offline). | Phần A §7(Xung đột) — làm rõ không dùng transaction cho `version`. |
-| **(f7)** | QR khi in offline: ẩn QR (Phần A §7) vs tạo token chờ sync hoặc ẩn QR (Phần B §9). | **Chốt 1 cách duy nhất: Ẩn QR khi offline** + in khung thông báo ngoại tuyến. | Phần B §9(In PDF offline). |
+| **(f7)** | QR khi in offline: ẩn QR (Phần A §7) vs tạo token chờ sync hoặc ẩn QR (Phần B §9). | **Chốt 1 cách duy nhất: Ẩn QR khi offline** + in khung thông báo ngoại tuyến. **[LỖI THỜI 6/12/2026: online-only — mất mạng là dừng khám, không in.]** | Phần B §9(In PDF offline). |
 | **(f8)** | Bản ghi test khi migrate: lọc bỏ test (Phần B §2) vs giữ cả (Quyết định 8 ý #8). | **Giữ 100% toàn bộ 8 BN / 10 encounter**, không loại bản ghi nào; ca `Examining` dở map sang `in_progress`. | Phần B §2 (dòng "lọc bỏ bản ghi test"). |
 
 ---
@@ -445,7 +448,7 @@ Thứ tự nhập từ trên xuống:
 3. **Tìm kiếm bệnh nhân tiếng Việt hiệu quả trên Firestore:**
    - Firestore không hỗ trợ tìm chuỗi con (`LIKE %an%`), trong khi tên tiếng Việt thường tìm bằng tên riêng (từ cuối như `"An"` trong `"Nguyễn Văn An"`).
    - **Giải pháp:** trên `patients` lưu thêm mảng **`searchTokens: string[]`** gồm từng từ đơn đã bỏ dấu viết thường + 4 số cuối SĐT (VD `['nguyen', 'van', 'an', '5678']`). Khi gõ số 10 chữ số → query `phone == ...`; khi gõ tên/4 số cuối → query `array-contains` trên `searchTokens` (kết hợp lọc tức thì trên bộ đệm local khi danh sách BN < 2.000).
-4. **Prefetch Offline đầu buổi & Xóa sạch IndexedDB khi Đăng xuất:**
+4. **Prefetch Offline đầu buổi & Xóa sạch IndexedDB khi Đăng xuất:** **[LỖI THỜI 6/12/2026: hệ thống online-only, mất điện/mất mạng là dừng khám — bỏ `prefetchClinicCache`, `pendingWrites`, `clearIndexedDbPersistence` khỏi phạm vi.]**
    - Ngay khi bác sĩ đăng nhập online đầu buổi, chạy ngầm `prefetchClinicCache()` nạp vào IndexedDB: `clinic_config/schedule`, 61 `medicines` (`active == true`), `appointments` hôm nay + ngày mai, `encounters` hôm nay, và `patients` của các lịch hẹn hôm nay (hoặc toàn bộ `patients` nếu tổng < 500 BN).
    - **Đăng xuất an toàn:** trước khi logout, kiểm tra trạng thái `hasPendingWrites`. Nếu còn dữ liệu chưa đồng bộ → **chặn đăng xuất**, hiện cảnh báo đỏ yêu cầu kết nối mạng để đồng bộ xong trước. Khi 0 pending writes mới chạy `signOut()` → `terminate(db)` → `clearIndexedDbPersistence(db)` để xóa sạch PII khỏi máy.
 5. **Xử lý Đổi lịch & Kiểm chứng Rules Emulator khi `dell5468` thiếu Java:**
