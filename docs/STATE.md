@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-06 15:50 UTC (print-fix-002)
+Cập nhật: 2026-12-06 16:08 UTC (print-test-001)
 
 ## Đã xong
 
@@ -344,14 +344,42 @@ Cập nhật: 2026-12-06 15:50 UTC (print-fix-002)
   - **Kiểm chứng (c):** lịch sử ≤5 trên Bệnh án/Đơn kính đã có từ print-fix-001 (`historyBlock`, limit mặc định 5) — task này chỉ kiểm chứng, không sửa lại.
   - Test: **144 unit** (137 cũ + 4 oldRx + 3 history) và **66 Rules** (64 cũ + 2 oldRx prism/VA) pass trên Emulator; `lint`/`typecheck`/`build` 0 lỗi.
 
+- **print-test-001 (2026-12-06 16:08 UTC):** in thử PDF A4 thật bằng đúng printEngine hiện tại, dữ liệu GIẢ (không sửa `src/`).
+  - `scripts/print-test/seed.ts`: 3 ca giả có nhãn TEST, `visitDate` chung
+    2026-12-06, `clinicInfo` đúng 5 dòng đã chốt. tokenId GIẢ = sha256 →
+    base64url 43 ký tự (không ghi Firestore); QR SVG thật bằng `qrcode` +
+    `buildLookupUrl`. Ca 1 TTL 30 (bệnh nhi 56 tháng, 16,5 kg, giám hộ + CCCD,
+    dị ứng Sulfonamide, VA đủ 4 hàng, IOP 24/24, exam 3 bất thường + 4 BT + 2
+    trống, đơn thuốc đúng 10 dòng có OD/OS/OU/PO, 2 dòng trùng medicineId,
+    SL 1 và 12). Ca 2 TTL 90 (Progressive + prism OD/OS, Old/AutoRef/
+    Subjective/Final đủ SPH/CYL/AXIS/ADD/PD xa-gần/VA, 3 lần sử khám).
+    Ca 3 Ortho-K ở `mode='portal'`, không truyền `qrSvg`; dữ liệu nguồn vẫn
+    đủ SĐT/địa chỉ/CCCD/giám hộ để test ẩn PII.
+  - `scripts/print-test/render.ts`: xuất 9 HTML + 9 PDF `print-test/*` (không
+    commit) bằng Chromium headless; khổ/lề lấy nguyên từ `@page` printEngine.
+  - Kết quả A4 thật: 595,0 × 841,9 pt; lề trái 15,06 mm / lề trên 11,9 mm;
+    tiếng Việt trích đúng. **4/9 PDF vừa 1 trang** (ca1 đơn kính, ca2 đơn
+    thuốc, ca3 đơn kính, ca3 đơn thuốc); **5/9 tràn trang 2** (ca1 bệnh
+    án/đơn thuốc, ca2 bệnh án/đơn kính, ca3 bệnh án).
+  - Ca 3 portal: HTML + PDF không lộ SĐT/địa chỉ/CCCD, khối giám hộ hay
+    `internalDoctorNote`; không vẽ QR. Ca 2: AXIS "90°" (không `.00`), PD in
+    một lần dạng "PD Xa 64 mm · Gần 60 mm".
+  - Lỗi layout ghi nhận (chỉ ghi nhận, không sửa): **ca2 đơn kính trang 2 chỉ
+    còn khối chữ ký + dòng legal** (footer bị `break-inside: avoid` đẩy
+    nguyên khối sang trang 2); ca1 bệnh án tách khối "Khúc xạ (tóm tắt)" giữa
+    trang; chú thích QR xuống 2–3 dòng. Chi tiết `print-test/REPORT.md`.
+  - `npm run lint` 0 lỗi; `npm run typecheck` 0 lỗi; 2 file script mới được
+    kiểm thêm bằng `tsc` trực tiếp (tsconfig không include `scripts/print-test`).
+
+
 ## Chưa xong
 
 - Dell5468 không có Java hệ thống; Rules test chạy được bằng JRE Temurin 21
   portable ở `/tmp/opencode` (63/63 pass sau lookup-001). Vẫn cần CI xác
   nhận lại và nên cài Java cố định trên máy.
-- Chưa in thử ra file PDF thật trên Chrome/máy in A4 (môi trường agent không có
-  trình duyệt đồ họa/Chrome headless); đã kiểm HTML bằng 21 unit test và
-  `npm run preview` trả 200. Cần một lần in thử để xác nhận khổ/ngắt trang.
+- Đã in thử PDF A4 headless trên 3 ca giả (print-test-001): khổ/lề đúng, có
+  danh sách lỗi ngắt trang trong `print-test/REPORT.md`. Còn cần in trên máy in
+  A4 thật và xử lý lỗi ca2 đơn kính (chữ ký rơi trang 2).
 - Portal đọc payload snapshot và in gộp 3 tờ A4 bằng printEngine; chưa có bản
   in lịch sử tóm tắt (chỉ in lượt đang xem).
 - PWA còn TODO. Migration đã có dry-run migrate-002 (7 doc khúc xạ, ghép lịch
