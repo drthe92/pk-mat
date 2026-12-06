@@ -328,7 +328,10 @@ service cloud.firestore {
 
     match /prescriptions/{encounterId} {
       allow get, list: if isStaff();
+      // Chỉ bác sĩ (claim staff:true + role owner|doctor) được ghi đơn.
+      // Tài khoản staff thuần bị từ chối (test Rules).
       allow create, update: if isStaff()
+        && hasRole(['owner', 'doctor'])
         && request.resource.data.encounterId == encounterId
         && request.resource.data.items is list;
       allow delete: if false;

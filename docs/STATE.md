@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-06 06:35 UTC (rename-001)
+Cập nhật: 2026-12-06 07:42 UTC (clinic-001)
 
 ## Đã xong
 
@@ -45,15 +45,37 @@ Cập nhật: 2026-12-06 06:35 UTC (rename-001)
   liệu thiết kế gốc.
 - Project Firebase `pk-matcauvong-emr` đã tạo xong (Spark, không Analytics,
   chưa thêm web app / Firestore / billing); `.env.example` đã điền projectId.
+- **Module Tiếp nhận + Khám lâm sàng (clinic-001, 2026-12-06):**
+  - `AuthGuard` cho `/clinic/*`: Email/Password thuần (không Google), claim
+    `staff:true` (khớp `isStaff()`), `browserSessionPersistence`, tự khóa sau
+    30 phút không thao tác; mật khẩu staff ≥16 ký tự. Có script
+    `npm run seed:emulator` tạo tài khoản + claim `{staff:true, role:"owner"}`
+    trên Auth Emulator (batchCreate với `Bearer owner`).
+  - Validators `src/core/validators/clinical.ts`: SĐT VN 10 số, VA string theo
+    regex (10/10, 5/10, 20/20, ĐNT 2m, BBT, ST(+/-), Không hợp tác, ≤20 ký tự),
+    IOP 0–80, giám hộ <72 tháng theo Asia/Ho_Chi_Minh, tên không dấu.
+  - Repository `src/core/repositories/clinic.ts`: tìm gia đình chung SĐT;
+    walk-in tạo patient + encounter `in_progress` bằng `setDoc` ID ngẫu nhiên,
+    `queueOrder = Date.now()`, KHÔNG transaction (lưu được offline); link lịch
+    hẹn `booked → checked_in`; `getTodayQueue` realtime; `saveEncounter` kiểm
+    tra `version` mềm (lệch báo "Hồ sơ vừa được sửa, tải bản mới"); đơn thuốc
+    atomic 1 doc, chỉ role `owner|doctor`; danh mục thuốc active.
+  - UI: Dashboard `/clinic` (hàng đợi realtime + Online/Reconnecting/Offline +
+    no-show cho lịch quá 30 phút); `/clinic/:encounterId` một màn hình liền
+    mạch (tiếp nhận theo SĐT → khám → đơn thuốc → hoàn tất/hủy), badge vàng
+    "Đang offline — chờ đồng bộ"; cập nhật từng phần bằng `updateDoc`.
+  - Rules: `prescriptions` chỉ ghi khi `staff:true` + role `owner|doctor`.
+  - Test: 37 unit (22 book + 15 clinical) và 39 Rules (33 cũ + 6 clinic-001)
+    pass trên Emulator bằng JRE Temurin 21 ở `/tmp/opencode` (cổng 18080 tạm).
 - README hướng dẫn local/emulator/build/deploy; `.env.example`; `.gitignore`.
 
 ## Chưa xong
 
 - Dell5468 không có Java hệ thống; Rules test chạy được bằng JRE Temurin 21
-  portable ở `/tmp/opencode` (33/33 pass sau rename-001). Vẫn cần CI xác nhận
+  portable ở `/tmp/opencode` (39/39 pass sau clinic-001). Vẫn cần CI xác nhận
   lại và nên cài Java cố định trên máy.
-- `printEngine` và repositories của tiếp nhận/khám/khúc xạ/tra cứu còn TODO.
-- Chưa có auth guard staff, PWA, migration, config Firebase thật.
+- `printEngine`, repositories khúc xạ / tra cứu, và UI in A4 còn TODO.
+- Chưa có PWA, migration, config Firebase thật; luồng khúc xạ hoãn sang task sau.
 - Project `pk-matcauvong-emr` đã tạo nhưng chưa có web app / Firestore DB /
   billing, nên chưa chạy staging/production.
 
@@ -63,10 +85,9 @@ Cập nhật: 2026-12-06 06:35 UTC (rename-001)
    dell5468.
 2. Tạo web app + Firestore DB trên project `pk-matcauvong-emr`, điền
    `.env.local`, tạo 1 tài khoản staff, gán claim `staff: true`.
-3. Viết repositories: tiếp nhận walk-in, hàng đợi, liên kết appointment →
-   patient/encounter.
-4. Viết validators (VA, giám hộ <72 tháng) và form khám/khúc xạ.
-5. In A4 client-side + QR token 30 ngày; migration 1 lần từ Sheets.
+3. Module khúc xạ (`refractions`) + in A4 client-side + QR token 30 ngày.
+4. Cổng tra cứu tối thiểu đọc `share_tokens` (đang placeholder).
+5. Migration 1 lần từ Sheets (giữ cả bản ghi test, ca Examining → in_progress).
 
 ## Ghi chú tài liệu
 
@@ -77,8 +98,12 @@ Cập nhật: 2026-12-06 06:35 UTC (rename-001)
 
 ## Cần quyết
 
-- Không có mục mới từ rename-001. Hai điểm cũ đã chốt: ID counter dùng
-  `slot_counters/{YYYY-MM-DD_HHmm}` (không dấu hai chấm); "Lịch của tôi" giữ
-  `localStorage` + `get` từng lịch (không mở `list` cho anonymous).
-- Chờ bác sĩ (plan-neon-gap §8.2): cách đăng nhập staff, nội dung `clinicInfo`
-  in A4, `guestDob` bắt buộc hay tùy chọn, ca `Examining` dở khi migrate.
+- Không có mục mới từ clinic-001. Bốn điểm plan-neon-gap §8.2 đã chốt
+  6/12: Email/Password thuần (không Google), `clinicInfo` theo văn bản bác sĩ,
+  `guestDob` tùy chọn, ca `Examining` giữ `in_progress`.
+- Hai điểm cũ vẫn giữ: ID counter `slot_counters/{YYYY-MM-DD_HHmm}` (không dấu
+  hai chấm); "Lịch của tôi" dùng `localStorage` + `get` từng lịch (không mở
+  `list` cho anonymous).
+- Ghi chú triển khai: Rules `prescriptions` chỉ cho role `owner|doctor`; nếu
+  sau này thêm nhân viên tiếp đón thuần `staff` thì cần chốt role riêng trước
+  khi mở quyền ghi đơn.

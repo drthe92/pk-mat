@@ -227,6 +227,8 @@ export interface Encounter {
   visitDate: IsoDate
   /** Thứ tự hàng đợi; dùng Date.now() khi tiếp nhận để không cần transaction. */
   queueOrder: number
+  /** Optimistic locking mềm phía client (không transaction để lưu offline được). */
+  version: number
   status: EncounterStatus
   chiefComplaint: string
   hpi: string

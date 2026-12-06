@@ -1,9 +1,12 @@
 /**
  * Validators — một nguồn chân lý cho định dạng dữ liệu.
  *
- * Phase 1 hiện có module Đặt lịch (`booking.ts`, thuần TypeScript, không phụ
- * thuộc). Các validator còn lại (VA, Rx, giám hộ <72 tháng, ShareToken) sẽ
- * thêm ở bước sau.
+ * Phase 1:
+ * - `booking.ts`: SĐT, tên, ngày ISO, slot 30 phút, cửa sổ 7 ngày.
+ * - `clinical.ts`: VA string, IOP 0–80, giám hộ <72 tháng, tên không dấu.
+ *
+ * Đều là TypeScript thuần, không phụ thuộc Firestore/React/Zod.
  */
 
 export * from './booking'
+export * from './clinical'

@@ -1,9 +1,8 @@
 import { Link, NavLink } from 'react-router'
 
 const navItems = [
-  { to: '/', label: 'Hàng đợi', end: true },
+  { to: '/clinic', label: 'Hàng đợi', end: true },
   { to: '/book', label: 'Đặt lịch' },
-  { to: '/clinic', label: 'Phòng khám' },
 ]
 
 export function AppHeader() {
@@ -22,7 +21,7 @@ export function AppHeader() {
               PHÒNG KHÁM MẮT CẦU VỒNG
             </span>
             <span className="block text-xs text-slate-500">
-              Hồ sơ điện tử · Phase 1 scaffold
+              Hồ sơ điện tử · Phase 1
             </span>
           </span>
         </Link>

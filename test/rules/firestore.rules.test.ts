@@ -14,6 +14,7 @@ import {
   getDoc,
   getDocs,
   setDoc,
+  updateDoc,
   writeBatch,
 } from 'firebase/firestore'
 
@@ -38,6 +39,13 @@ function anonDb() {
 
 function staffDb() {
   return testEnv.authenticatedContext(STAFF_UID, { staff: true }).firestore()
+}
+
+// Single-operator: tài khoản seed có claim staff:true + role owner, được ghi đơn.
+function doctorDb() {
+  return testEnv
+    .authenticatedContext('staff-owner', { staff: true, role: 'owner' })
+    .firestore()
 }
 
 function isoDate(offsetDays: number) {
@@ -122,6 +130,7 @@ function encounterData(overrides: Record<string, unknown> = {}) {
     appointmentId: null,
     visitDate: isoDate(0),
     queueOrder: 1,
+    version: 1,
     status: 'in_progress',
     chiefComplaint: '',
     hpi: '',
@@ -169,6 +178,35 @@ function encounterData(overrides: Record<string, unknown> = {}) {
     createdAt: Timestamp.now(),
     updatedAt: Timestamp.now(),
     completedAt: null,
+    ...overrides,
+  }
+}
+
+function prescriptionData(overrides: Record<string, unknown> = {}) {
+  return {
+    encounterId: 'encounter-1',
+    patientId: 'patient-1',
+    visitDate: isoDate(0),
+    doctorUid: STAFF_UID,
+    doctorName: 'BS Ngô Hữu Thế',
+    items: [
+      {
+        medicineId: 'med-1',
+        name: 'Nước muối sinh lý',
+        activeIngredient: 'NaCl 0.9%',
+        eye: 'OU',
+        dosage: '1 giọt',
+        frequency: '4 lần/ngày',
+        durationDays: 7,
+        quantity: 1,
+        unit: 'Lọ',
+        instruction: '',
+      },
+    ],
+    generalAdvice: '',
+    createdAt: Timestamp.now(),
+    updatedAt: Timestamp.now(),
+    updatedBy: STAFF_UID,
     ...overrides,
   }
 }
@@ -793,6 +831,113 @@ describe('đặt lịch: ngày nghỉ, hết chỗ, quá giờ, counter', () => 
     expect(counter.data()?.count).toBe(2)
     await assertSucceeds(
       getDoc(doc(anonDb(), 'appointments', 'appt-second')),
+    )
+  })
+})
+
+describe('clinic-001: tiếp nhận + khám lâm sàng + đơn thuốc', () => {
+  it('anonymous không đọc được patients/encounters (get + list)', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore()
+      await setDoc(doc(db, 'patients', 'patient-1'), patientData())
+      await setDoc(doc(db, 'encounters', 'encounter-1'), encounterData())
+    })
+
+    const db = testEnv.unauthenticatedContext().firestore()
+    await assertFails(getDoc(doc(db, 'patients', 'patient-1')))
+    await assertFails(getDocs(collection(db, 'patients')))
+    await assertFails(getDoc(doc(db, 'encounters', 'encounter-1')))
+    await assertFails(getDocs(collection(db, 'encounters')))
+  })
+
+  it('staff tạo patient thiếu guardian khi trẻ < 72 tháng bị chặn', async () => {
+    await assertFails(
+      setDoc(
+        doc(staffDb(), 'patients', 'child-under-72m'),
+        patientData({
+          dob: '2024-06-01',
+          guardianRequired: true,
+          guardian: null,
+        }),
+      ),
+    )
+
+    await assertSucceeds(
+      setDoc(
+        doc(staffDb(), 'patients', 'child-with-guardian'),
+        patientData({
+          dob: '2024-06-01',
+          guardianRequired: true,
+          guardian: {
+            name: 'Nguyễn Thị B',
+            relation: 'Mẹ',
+            phone: '0987654321',
+          },
+        }),
+      ),
+    )
+  })
+
+  it('staff tạo encounter in_progress được phép', async () => {
+    await assertSucceeds(
+      setDoc(
+        doc(staffDb(), 'encounters', 'encounter-new'),
+        encounterData({ status: 'in_progress' }),
+      ),
+    )
+  })
+
+  it('VA kiểu số bị chặn', async () => {
+    await assertFails(
+      setDoc(
+        doc(staffDb(), 'encounters', 'encounter-va-number'),
+        encounterData({
+          va: {
+            ucOd: 10,
+            ucOs: '10/10',
+            ccOd: '10/10',
+            ccOs: '10/10',
+            phOd: '',
+            phOs: '',
+          },
+        }),
+      ),
+    )
+  })
+
+  it('staff không được sửa đơn thuốc; chỉ bác sĩ được ghi', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), 'prescriptions', 'encounter-1'),
+        prescriptionData(),
+      )
+    })
+
+    await assertFails(
+      updateDoc(doc(staffDb(), 'prescriptions', 'encounter-1'), {
+        items: [],
+        updatedAt: Timestamp.now(),
+      }),
+    )
+
+    await assertSucceeds(
+      updateDoc(doc(doctorDb(), 'prescriptions', 'encounter-1'), {
+        items: [],
+        updatedAt: Timestamp.now(),
+      }),
+    )
+  })
+
+  it('staff không được xóa encounter', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), 'encounters', 'encounter-1'),
+        encounterData(),
+      )
+    })
+
+    await assertFails(
+      deleteDoc(doc(staffDb(), 'encounters', 'encounter-1')),
     )
   })
 })

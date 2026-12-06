@@ -1,12 +1,12 @@
-# PK Mắt Cầu Vồng — EMR (Phase 1 scaffold)
+# PK Mắt Cầu Vồng — EMR (Phase 1)
 
 Hồ sơ điện tử phòng khám mắt, static SPA: **Vite + TypeScript + React**,
 **Firebase Auth/Firestore (Spark, 0 Cloud Function)**, Tailwind đóng gói lúc build.
 Một bản build chạy được cả GitHub Pages và dell5468 nhờ `base: './'` + HashRouter.
 
-> Đây **chưa phải** hệ thống khám bệnh hoàn chỉnh. Repo có app shell,
-> types, Firestore Rules, test Rules và **module Đặt lịch**. Các module
-> tiếp nhận/khám/khúc xạ/in ấn còn là placeholder. Xem mục "Chưa có".
+> Repo có app shell, types, Firestore Rules, test Rules, **module Đặt lịch** và
+> **module Tiếp nhận + Khám lâm sàng + Đơn thuốc**. Khúc xạ, in ấn, tra cứu và
+> migration còn là placeholder. Xem mục "Chưa có".
 
 ## Yêu cầu
 
@@ -20,8 +20,15 @@ Một bản build chạy được cả GitHub Pages và dell5468 nhờ `base: '.
 npm install
 cp .env.example .env.local   # điền sau; với Emulator có thể để trống
 npm run emu                  # Firestore :8080, Auth :9099 (terminal 1)
-npm run dev                  # Vite (terminal 2)
+npm run seed:emulator        # tạo tài khoản staff + claim staff:true (terminal 2)
+npm run dev                  # Vite (terminal 3)
 ```
+
+`npm run seed:emulator` tạo user `bacsi@pk-mat.local` với mật khẩu mặc định
+`CauVongMat2026!@#` (17 ký tự) và claim `{ staff: true, role: "owner" }`, khớp
+helper `isStaff()`/`hasRole()` trong Rules. Override bằng `SEED_STAFF_EMAIL`,
+`SEED_STAFF_PASSWORD` (≥16 ký tự), `SEED_STAFF_UID`. Script chỉ dùng cho Auth
+Emulator, không dùng production.
 
 `VITE_USE_EMULATORS=true` (mặc định trong `.env.example`) khiến app dùng
 project demo `demo-pk-mat` và kết nối emulator khi chạy `npm run dev`.
@@ -50,9 +57,10 @@ npm run preview      # xem bản build
 Chạy riêng test Rules khi emulator đã bật: `npm run test:rules:run`.
 Unit test ở `test/unit/*.test.ts`; Rules test ở `test/rules/*.test.ts` dùng
 `@firebase/rules-unit-testing`.
-Hiện có **22 unit test** (validators + sinh slot) và **33 Rules test** (31 của
-book-001 + 2 test rename-001: counter ID có dấu hai chấm bị chặn, `lensType`
-đúng 8 giá trị).
+Hiện có **37 unit test** (22 book-001 + 15 clinical) và **39 Rules test**
+(33 cũ + 6 clinic-001: anonymous đọc patients/encounters, thiếu giám hộ <72
+tháng, staff sửa đơn thuốc bị chặn, VA kiểu số, cấm xóa encounter, staff tạo
+encounter `in_progress`).
 CI chạy các bước trên mỗi push `main`: https://github.com/drthe92/pk-mat/actions
 
 ## Module Đặt lịch (`/book`)
@@ -76,6 +84,32 @@ CI chạy các bước trên mỗi push `main`: https://github.com/drthe92/pk-ma
   `list` appointments**, nên repository lưu ID lịch đã đặt theo UID trong
   `localStorage` rồi `get` từng document (chủ lịch được `get`), không query
   toàn bộ collection.
+
+## Khu vực phòng khám (`/clinic`)
+
+- **Auth staff tối thiểu:** Email/Password thuần (không Google Sign-In), yêu cầu
+  Custom Claim `staff:true`; dùng `browserSessionPersistence` (đóng trình duyệt
+  là mất phiên) và tự đăng xuất sau **30 phút không thao tác**. Mật khẩu staff
+  tối thiểu **16 ký tự**. Route `/clinic/*` đi qua `AuthGuard`.
+- **Dashboard `/clinic`:** hàng đợi hôm nay realtime (`onSnapshot`
+  `encounters` có `visitDate == hôm nay`, `status == in_progress`,
+  `orderBy queueOrder`), badge kết nối **Online / Reconnecting / Offline**, danh
+  sách lịch hẹn hôm nay + nút **No-show** cho lịch `booked` quá giờ > 30 phút.
+  Nút “Tiếp nhận trực tiếp (Walk-in)” mở `/clinic/new`.
+- **Tiếp nhận theo SĐT:** trả **toàn bộ** hồ sơ dùng chung SĐT (gia đình) để
+  chọn đúng người, hoặc tạo hồ sơ mới. Trẻ **< 72 tháng** bắt buộc đủ
+  tên/quan hệ/SĐT người giám hộ (validator + Rules).
+- **Một màn hình khám liền mạch `/clinic/:encounterId`:** lý do khám, bệnh sử,
+  tiền sử, **VA 6 trường string**, IOP 0–80, khám thực thể OD/OS, chẩn đoán,
+  ghi chú, hẹn tái khám, đơn thuốc động (chọn từ `medicines` hoặc gõ tay).
+- **Lưu an toàn:** `updateDoc` từng phần; `saveEncounter` kiểm tra `version`
+  mềm, lệch báo *“Hồ sơ vừa được sửa, tải bản mới”*. Khi offline hiện badge
+  vàng “Đang offline — chờ đồng bộ”; walk-in/lưu khám không dùng transaction.
+- **Đơn thuốc:** ghi atomic 1 doc `prescriptions/{encounterId}`; **chỉ role
+  `owner|doctor`** (staff thuần bị Rules + repository từ chối). Rules
+  `prescriptions` đã siết theo yêu cầu clinic-001.
+- ID lượt khám dùng Firestore auto-ID; `queueOrder = Date.now()`;
+  `patientSnapshot` denormalize để dashboard không N+1.
 
 ## Deploy
 
@@ -103,15 +137,16 @@ Tailscale HTTPS). Cùng một `dist/` dùng cho cả hai nơi.
 
 ```text
 src/
-  components/          AppHeader, EmptyState
-  pages/               Dashboard, Book, Clinic, Lookup, NotFound
+  components/          AppHeader, EmptyState, AuthGuard (staff login + idle lock)
+  pages/               Dashboard (/clinic), Book, Clinic (/clinic/:encounterId), Lookup
   core/
     firebaseClient/    init từ VITE_FIREBASE_*, Emulator khi DEV, Anonymous Auth
-    repositories/      booking: availability + transaction đặt/hủy + lịch phiên
-    validators/        booking: SĐT, tên, ngày ISO, slot 30 phút, cửa sổ 7 ngày
+    repositories/      booking + clinic (tiếp nhận, hàng đợi, saveEncounter, đơn thuốc)
+    validators/        booking (SĐT/ngày/slot) + clinical (VA, IOP, giám hộ <72th)
     printEngine/       TODO in A4 client-side + QR local
-  types/               schema Firestore (patients, appointments, ...)
-test/unit/             unit test validators/sinh slot (không cần Emulator)
+  types/               schema Firestore (patients, encounters, prescriptions, ...)
+scripts/               seed-emulator.mjs (Auth Emulator, DEV only)
+test/unit/             unit test booking + clinical (không cần Emulator)
 test/rules/            test Firestore Rules trên Emulator
 firestore.rules        Rules single-operator (Custom Claim staff:true)
 firestore.indexes.json composite indexes
@@ -121,6 +156,7 @@ firebase.json          Firestore + emulators (8080/9099)
 ## Quyết định đã chốt (không đổi trong scaffold)
 
 Spark thuần 100% · 0 Cloud Function · single-operator (`staff:true`) ·
+đăng nhập staff **Email/Password thuần** (không Google), mật khẩu ≥16 ký tự ·
 offline-tolerant không local-first · subdomain `pk.matcauvong.com` ·
 tên collection snake_case theo plan-neon-gap §7 (`share_tokens`, `staff_users`,
 `clinic_config`, `schedule_overrides`, `slot_counters`) ·
@@ -132,10 +168,9 @@ migrate giữ cả bản ghi test (không làm trong đợt này).
 
 ## Chưa có (cần làm ở bước sau)
 
-- Module nghiệp vụ: tiếp nhận, khám, khúc xạ, kê đơn, tra cứu, in PDF/QR.
-- Validators còn lại (VA, Rx, giám hộ <72 tháng, ShareToken); printEngine;
-  auth guard; PWA.
-- Migration dữ liệu từ Sheets (giữ cả bản ghi test).
+- Module khúc xạ (`refractions`), in A4/QR, tra cứu `share_tokens`, PWA.
+- Migration dữ liệu từ Sheets (giữ cả bản ghi test, ca `Examining` →
+  `in_progress`).
 - Project Firebase `pk-matcauvong-emr` đã tạo (Spark, chưa có web app /
   Firestore DB / billing) và config thật.
 - App Check, backup cron trên dell5468, deploy production.
