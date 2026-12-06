@@ -52,7 +52,54 @@ function isoDate(offsetDays: number) {
   return new Date(Date.now() + offsetDays * DAY_MS).toISOString().slice(0, 10)
 }
 
-const slotDate = isoDate(2)
+const CLINIC_OFFSET_MS = 7 * 60 * 60 * 1000
+
+/** Ngày theo đồng hồ phòng khám (UTC+7), không phụ thuộc múi giờ máy chạy. */
+function clinicIsoDate(offsetDays: number) {
+  return new Date(Date.now() + CLINIC_OFFSET_MS + offsetDays * DAY_MS)
+    .toISOString()
+    .slice(0, 10)
+}
+
+/** 0 = Chủ nhật … 6 = Thứ Bảy (giống Date.getUTCDay). */
+function weekdayOfIso(date: string) {
+  return new Date(`${date}T00:00:00Z`).getUTCDay()
+}
+
+/** slotStartAt đúng UTC cho date + slot theo giờ VN. */
+function slotStartTimestamp(date: string, slot: string): Timestamp {
+  const [year, month, day] = date.split('-').map(Number)
+  const [hour, minute] = slot.split(':').map(Number)
+  return Timestamp.fromDate(
+    new Date(
+      Date.UTC(year, month - 1, day, hour, minute) - CLINIC_OFFSET_MS,
+    ),
+  )
+}
+
+/** Ngày Thứ Hai..Thứ Sáu gần nhất (offset 1..7) — slot 18:00 luôn hợp lệ. */
+function nextWeekdayDate(): string {
+  for (let offset = 1; offset <= 7; offset += 1) {
+    const date = clinicIsoDate(offset)
+    const weekday = weekdayOfIso(date)
+    if (weekday >= 1 && weekday <= 5) return date
+  }
+  return clinicIsoDate(2)
+}
+
+/** Ngày đúng thứ cần tìm, với slot nằm trong cửa sổ now..now+7d. */
+function dateForWeekdayWithinWindow(targetDow: number, slot: string): string {
+  const now = Date.now()
+  for (let offset = 0; offset <= 7; offset += 1) {
+    const date = clinicIsoDate(offset)
+    if (weekdayOfIso(date) !== targetDow) continue
+    const start = slotStartTimestamp(date, slot).toMillis()
+    if (start > now && start <= now + 7 * DAY_MS) return date
+  }
+  throw new Error(`Không tìm được ngày thứ ${targetDow} cho slot ${slot}`)
+}
+
+const slotDate = nextWeekdayDate()
 const slotTime = '18:00'
 // ID counter không có dấu hai chấm: YYYY-MM-DD_HHmm (plan-neon-gap §7(a)).
 const slotId = `${slotDate}_${slotTime.replace(':', '')}`
@@ -64,7 +111,7 @@ function appointmentData(overrides: Record<string, unknown> = {}) {
     guestDob: '1990-01-01',
     scheduledDate: slotDate,
     scheduledSlot: slotTime,
-    slotStartAt: Timestamp.fromMillis(Date.now() + 2 * DAY_MS),
+    slotStartAt: slotStartTimestamp(slotDate, slotTime),
     notes: '',
     status: 'booked',
     bookedByUid: ANON_UID,
@@ -1276,6 +1323,106 @@ describe('clinic-fix-001: VA mở rộng, BCVA, ghi chú nội bộ, đơn thu�
         doc(doctorDb(), 'prescriptions', 'enc-child-weight'),
         prescriptionData({ encounterId: 'enc-child-weight' }),
       ),
+    )
+  })
+})
+
+describe('booking-fix-001: Rules siết slotTime theo lịch mở cửa', () => {
+  function bookingBatchFor(
+    appointmentId: string,
+    date: string,
+    slot: string,
+    counterValue: number,
+    overrides: Record<string, unknown> = {},
+  ) {
+    const db = anonDb()
+    const batch = writeBatch(db)
+    batch.set(
+      doc(db, 'appointments', appointmentId),
+      appointmentData({
+        bookedByUid: ANON_UID,
+        scheduledDate: date,
+        scheduledSlot: slot,
+        slotStartAt: slotStartTimestamp(date, slot),
+        ...overrides,
+      }),
+    )
+    batch.set(
+      doc(db, 'slot_counters', `${date}_${slot.replace(':', '')}`),
+      counterData(counterValue, appointmentId, { date, slotTime: slot }),
+    )
+    return batch
+  }
+
+  it('slot 02:00 (ngoài giờ) hoặc 18:15 (sai bước 30 phút) bị chặn', async () => {
+    await assertFails(
+      bookingBatchFor('appt-off-hours', slotDate, '02:00', 1).commit(),
+    )
+    await assertFails(
+      bookingBatchFor('appt-off-step', slotDate, '18:15', 1).commit(),
+    )
+  })
+
+  it('08:00 ngày Thứ Hai bị chặn', async () => {
+    const monday = dateForWeekdayWithinWindow(1, '08:00')
+    await assertFails(
+      bookingBatchFor('appt-monday-morning', monday, '08:00', 1).commit(),
+    )
+  })
+
+  it('18:00 ngày Chủ nhật bị chặn', async () => {
+    const sunday = dateForWeekdayWithinWindow(0, '18:00')
+    await assertFails(
+      bookingBatchFor('appt-sunday-evening', sunday, '18:00', 1).commit(),
+    )
+  })
+
+  it('giả mạo slotStartAt Chủ nhật nhưng scheduledDate Thứ Hai bị chặn', async () => {
+    const monday = dateForWeekdayWithinWindow(1, '18:00')
+    const sunday = dateForWeekdayWithinWindow(0, '18:00')
+    await assertFails(
+      bookingBatchFor('appt-forged-start', monday, '18:00', 1, {
+        slotStartAt: slotStartTimestamp(sunday, '18:00'),
+      }).commit(),
+    )
+
+    const mondayMorning = dateForWeekdayWithinWindow(1, '08:00')
+    const sundayMorning = dateForWeekdayWithinWindow(0, '08:00')
+    await assertFails(
+      bookingBatchFor('appt-forged-start-morning', mondayMorning, '08:00', 1, {
+        slotStartAt: slotStartTimestamp(sundayMorning, '08:00'),
+      }).commit(),
+    )
+  })
+
+  it('đặt hợp lệ T2 18:00, T7 08:30 và slot trong customSlotTimes', async () => {
+    const monday = dateForWeekdayWithinWindow(1, '18:00')
+    const saturday = dateForWeekdayWithinWindow(6, '08:30')
+
+    await assertSucceeds(
+      bookingBatchFor('appt-mon-1800', monday, '18:00', 1).commit(),
+    )
+    await assertSucceeds(
+      bookingBatchFor('appt-sat-0830', saturday, '08:30', 1).commit(),
+    )
+
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), 'schedule_overrides', slotDate),
+        {
+          isClosed: false,
+          closedSlots: [],
+          customSlots: null,
+          customSlotTimes: ['12:00'],
+          maxPatientsPerSlot: null,
+          reason: 'slot đặc biệt cuối tuần',
+          updatedAt: Timestamp.now(),
+          updatedBy: STAFF_UID,
+        },
+      )
+    })
+    await assertSucceeds(
+      bookingBatchFor('appt-custom-slot', slotDate, '12:00', 1).commit(),
     )
   })
 })

@@ -56,6 +56,57 @@ service cloud.firestore {
       return /databases/$(database)/documents/schedule_overrides/$(date);
     }
 
+    function scheduleConfigPath() {
+      return /databases/$(database)/documents/clinic_config/schedule;
+    }
+
+    // Khung giờ dự phòng khi clinic_config/schedule chưa có document.
+    // Rules dayOfWeek(): 1 = Thứ Hai … 7 = Chủ nhật.
+    function fallbackSlotsForWeekday(weekday) {
+      return weekday in ['1', '2', '3', '4', '5']
+        ? ['18:00', '18:30', '19:00', '19:30', '20:00', '20:30']
+        : ['08:00', '08:30', '09:00', '09:30', '10:00', '10:30',
+           '14:00', '14:30', '15:00', '15:30', '16:00', '16:30'];
+    }
+
+    function allowedSlotsForWeekday(weekday) {
+      return exists(scheduleConfigPath())
+          && 'allowedSlotsByWeekday' in get(scheduleConfigPath()).data
+          && weekday in get(scheduleConfigPath()).data.allowedSlotsByWeekday
+        ? get(scheduleConfigPath()).data.allowedSlotsByWeekday[weekday]
+        : fallbackSlotsForWeekday(weekday);
+    }
+
+    function inOverrideCustomSlots(date, slot) {
+      return exists(overridePath(date))
+        && 'customSlotTimes' in get(overridePath(date)).data
+        && slot in get(overridePath(date)).data.customSlotTimes;
+    }
+
+    // slotStartAt phải khớp đúng date + slot theo giờ VN (UTC+7), bước 30 phút,
+    // và slot thuộc lịch mở cửa của thứ đó (hoặc customSlotTimes của ngày).
+    function isValidClinicSlot(date, slot, slotStartAt) {
+      return slot is string
+        && slot.matches('^([01][0-9]|2[0-3]):(00|30)$')
+        && slotStartAt is timestamp
+        && int(date.split('-')[0])
+            == (slotStartAt + duration.value(7, 'h')).year()
+        && int(date.split('-')[1])
+            == (slotStartAt + duration.value(7, 'h')).month()
+        && int(date.split('-')[2])
+            == (slotStartAt + duration.value(7, 'h')).day()
+        && int(slot.split(':')[0])
+            == (slotStartAt + duration.value(7, 'h')).hours()
+        && int(slot.split(':')[1])
+            == (slotStartAt + duration.value(7, 'h')).minutes()
+        && (
+          slot in allowedSlotsForWeekday(
+            string((slotStartAt + duration.value(7, 'h')).dayOfWeek())
+          )
+          || inOverrideCustomSlots(date, slot)
+        );
+    }
+
     function encounterPath(encounterId) {
       return /databases/$(database)/documents/encounters/$(encounterId);
     }
@@ -311,6 +362,11 @@ service cloud.firestore {
         && request.resource.data.slotStartAt > request.time
         && request.resource.data.slotStartAt
             <= request.time + duration.value(7, 'd')
+        && isValidClinicSlot(
+            request.resource.data.scheduledDate,
+            request.resource.data.scheduledSlot,
+            request.resource.data.slotStartAt
+          )
         && slotIsOpen(
             request.resource.data.scheduledDate,
             request.resource.data.scheduledSlot

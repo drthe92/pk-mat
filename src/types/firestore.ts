@@ -56,6 +56,11 @@ export interface ClinicSchedule {
   maxAdvanceDays: number
   timezone: 'Asia/Ho_Chi_Minh'
   weeklyHours: Record<Weekday, DayHours[]>
+  /**
+   * Bung sẵn từ `weeklyHours` cho Rules: key "1".."7" (1 = T2 … 7 = CN).
+   * Rules đọc trường này để chặn slot ngoài giờ mở cửa.
+   */
+  allowedSlotsByWeekday?: Record<string, IsoTime[]>
   clinicInfo: ClinicInfo
   updatedAt: Timestamp
   updatedBy: string
@@ -66,6 +71,8 @@ export interface ScheduleOverride {
   isClosed: boolean
   closedSlots: IsoTime[]
   customSlots: DayHours[] | null
+  /** Mảng phẳng slot mở thêm trong ngày, Rules đọc trực tiếp. */
+  customSlotTimes?: IsoTime[]
   maxPatientsPerSlot: number | null
   /** Chỉ để hiển thị; logic không được đọc trường này. */
   reason: string | null

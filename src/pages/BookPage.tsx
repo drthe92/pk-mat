@@ -4,6 +4,7 @@ import {
   BookingError,
   bookAppointment,
   cancelMyAppointment,
+  clearMyAppointmentsLocal,
   getAvailability,
   listMyAppointments,
   type AppointmentWithId,
@@ -49,6 +50,13 @@ function formatTimestampVi(value: AppointmentWithId['slotStartAt']): string {
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof BookingError ? error.message : fallback
+}
+
+/** 0912345678 -> 0912***678 (che mờ SĐT ở "Lịch của tôi"). */
+function maskPhone(phone: string): string {
+  const digits = phone.replace(/\D/g, '')
+  if (digits.length <= 6) return phone
+  return `${digits.slice(0, 4)}***${digits.slice(-3)}`
 }
 
 function FieldError({ message }: { message?: string }) {
@@ -360,6 +368,21 @@ export function BookPage() {
   const bookingDisabled =
     !configured || !online || submitting || !selectedSlot || !form.consentGiven
 
+  function handleClearList() {
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm(
+        'Xóa danh sách lịch đã lưu trên máy này? Lịch thật vẫn được giữ, chỉ danh sách trên trình duyệt bị xóa.',
+      )
+    ) {
+      return
+    }
+    clearMyAppointmentsLocal()
+    setMyAppointments([])
+    setMineError(null)
+    setNotice('Đã xóa danh sách lịch đã lưu trên máy này.')
+  }
+
   return (
     <section className="space-y-6">
       <div>
@@ -435,6 +458,15 @@ export function BookPage() {
           <p className="text-sm text-slate-600">
             Vui lòng đến trước giờ hẹn 5–10 phút. Bạn có thể tự hủy trước giờ
             hẹn.
+          </p>
+
+          <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+            Nếu mở từ Zalo/Facebook hoặc đổi thiết bị không thấy nút hủy, vui
+            lòng gọi/nhắn Zalo{' '}
+            <a href="tel:0973792103" className="font-semibold underline">
+              0973792103
+            </a>{' '}
+            để phòng khám hỗ trợ hủy lịch.
           </p>
 
           <div className="flex flex-wrap gap-2">
@@ -749,13 +781,23 @@ export function BookPage() {
       )}
 
       <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-base font-semibold text-slate-900">
             Lịch của tôi
           </h2>
-          <span className="text-xs text-slate-500">
-            Chỉ lịch đặt trong phiên này
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs text-slate-500">
+              Chỉ lịch đặt trong phiên này
+            </span>
+            <button
+              type="button"
+              onClick={handleClearList}
+              disabled={myAppointments.length === 0}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Xóa danh sách trên máy này
+            </button>
+          </div>
         </div>
 
         {loadingMine && (
@@ -790,7 +832,7 @@ export function BookPage() {
                     {formatTimestampVi(appointment.slotStartAt)}
                   </p>
                   <p className="text-xs text-slate-500">
-                    {appointment.guestName} · {appointment.guestPhone}
+                    {appointment.guestName} · {maskPhone(appointment.guestPhone)}
                   </p>
                 </div>
                 <div className="flex items-center gap-2">

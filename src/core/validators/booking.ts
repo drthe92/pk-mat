@@ -245,6 +245,29 @@ export function slotsForDate(
   return generateSlots(weeklyHours[weekday] ?? [])
 }
 
+/**
+ * Bung `weeklyHours` thành map phẳng cho Rules.
+ * Key "1".."7" theo quy ước Rules `dayOfWeek()`: 1 = Thứ Hai … 7 = Chủ nhật.
+ * Đây là nguồn `allowedSlotsByWeekday` của `clinic_config/schedule`.
+ */
+export function buildAllowedSlotsByWeekday(
+  hours: Record<Weekday, DayHours[]> = DEFAULT_WEEKLY_HOURS,
+): Record<string, IsoTime[]> {
+  const result: Record<string, IsoTime[]> = {}
+  for (const weekday of [0, 1, 2, 3, 4, 5, 6] as Weekday[]) {
+    const rulesKey = weekday === 0 ? '7' : String(weekday)
+    result[rulesKey] = generateSlots(hours[weekday] ?? [])
+  }
+  return result
+}
+
+/** Mảng phẳng slot đặc biệt cho `schedule_overrides/{date}.customSlotTimes`. */
+export function buildCustomSlotTimes(hours: readonly DayHours[]): IsoTime[] {
+  const seen = new Set<IsoTime>()
+  for (const slot of generateSlots(hours)) seen.add(slot)
+  return [...seen]
+}
+
 /** Danh sách 8 ngày được phép đặt (hôm nay..+7). */
 export function bookableDates(now: Date = new Date()): IsoDate[] {
   const today = clinicDate(now)

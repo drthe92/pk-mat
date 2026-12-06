@@ -19,12 +19,15 @@ import {
   getDoc,
   runTransaction,
   serverTimestamp,
+  setDoc,
   Timestamp,
 } from 'firebase/firestore'
 import { ensureAnonymousAuth, getFirebaseClient } from '../firebaseClient'
 import {
   DEFAULT_WEEKLY_HOURS,
   MAX_PER_SLOT,
+  buildAllowedSlotsByWeekday,
+  buildCustomSlotTimes,
   cloneWeeklyHours,
   isIsoDate,
   isSlotBeyondBookingWindow,
@@ -258,6 +261,68 @@ function ensureOnline(): void {
 export async function getWeeklyHours(): Promise<Record<Weekday, DayHours[]>> {
   const settings = await readSettings()
   return cloneWeeklyHours(settings.weeklyHours)
+}
+
+/**
+ * Staff lưu lịch mở cửa. Luôn ghi kèm `allowedSlotsByWeekday` đã bung sẵn để
+ * Rules kiểm tra slot ngoài giờ mà không phải vòng lặp.
+ */
+export async function saveWeeklyHours(
+  weeklyHours: Record<Weekday, DayHours[]>,
+  updatedBy: string,
+): Promise<void> {
+  ensureOnline()
+  const clean = cloneWeeklyHours(weeklyHours)
+  const { db } = getFirebaseClient()
+  await setDoc(
+    doc(db, 'clinic_config', 'schedule'),
+    {
+      weeklyHours: clean,
+      allowedSlotsByWeekday: buildAllowedSlotsByWeekday(clean),
+      updatedAt: serverTimestamp(),
+      updatedBy,
+    },
+    { merge: true },
+  )
+}
+
+export interface ScheduleOverrideInput {
+  isClosed: boolean
+  closedSlots?: IsoTime[]
+  customSlots?: DayHours[] | null
+  /** Bỏ trống thì tự sinh từ `customSlots`. */
+  customSlotTimes?: IsoTime[]
+  maxPatientsPerSlot?: number | null
+  reason?: string | null
+}
+
+/**
+ * Staff lưu ngày nghỉ / slot đặc biệt. Luôn ghi mảng phẳng `customSlotTimes`
+ * để Rules đối chiếu trực tiếp.
+ */
+export async function saveScheduleOverride(
+  date: IsoDate,
+  input: ScheduleOverrideInput,
+  updatedBy: string,
+): Promise<void> {
+  ensureOnline()
+  if (!isIsoDate(date)) {
+    throw new BookingError('invalid_input', 'Ngày không hợp lệ.')
+  }
+  const customSlots = input.customSlots ?? []
+  const customSlotTimes =
+    input.customSlotTimes ?? buildCustomSlotTimes(customSlots)
+  const { db } = getFirebaseClient()
+  await setDoc(doc(db, 'schedule_overrides', date), {
+    isClosed: input.isClosed === true,
+    closedSlots: input.closedSlots ?? [],
+    customSlots: input.customSlots ?? null,
+    customSlotTimes,
+    maxPatientsPerSlot: input.maxPatientsPerSlot ?? null,
+    reason: input.reason ?? null,
+    updatedAt: serverTimestamp(),
+    updatedBy,
+  })
 }
 
 /**
@@ -564,9 +629,10 @@ export async function cancelMyAppointment(
  */
 
 const MEMORY_IDS = new Map<string, Set<string>>()
+const STORAGE_PREFIX = 'pk-mat.my-appointments.'
 
 function storageKey(uid: string): string {
-  return `pk-mat.my-appointments.${uid}`
+  return `${STORAGE_PREFIX}${uid}`
 }
 
 function readStoredIds(uid: string): string[] {
@@ -613,6 +679,25 @@ function createdAtMillis(data: Appointment): number {
     return value.seconds * 1000
   }
   return 0
+}
+
+/**
+ * Xóa danh sách lịch đã nhớ trên máy này (chỉ localStorage + bộ nhớ phiên).
+ * Không gọi Firestore, không hủy lịch thật.
+ */
+export function clearMyAppointmentsLocal(): void {
+  MEMORY_IDS.clear()
+  if (typeof localStorage === 'undefined') return
+  try {
+    const keys: string[] = []
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index)
+      if (key && key.startsWith(STORAGE_PREFIX)) keys.push(key)
+    }
+    for (const key of keys) localStorage.removeItem(key)
+  } catch {
+    // localStorage bị chặn: bộ nhớ phiên đã xóa ở trên là đủ.
+  }
 }
 
 /**

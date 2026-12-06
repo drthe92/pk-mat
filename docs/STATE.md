@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-06 10:58 UTC (refraction-002b)
+Cập nhật: 2026-12-06 11:10 UTC (booking-fix-001)
 
 ## Đã xong
 
@@ -169,10 +169,34 @@ Cập nhật: 2026-12-06 10:58 UTC (refraction-002b)
   - Test: **78 unit** (69 cũ + 7 BCVA + 2 VA) và **54 Rules** pass trên Emulator
     (JRE Temurin 21 ở `/tmp/opencode`, cổng 18080 tạm vì 8080 bận).
 
+- **booking-fix-001 (2026-12-06 11:10 UTC):** siết Rules slotTime + persistence
+  trang đặt lịch (phần CHẤP NHẬN của plan-neon-reconcile §5 B7b/c).
+  - `clinic_config/schedule` có thêm `allowedSlotsByWeekday` (key `"1"`..`"5"`
+    T2–T6 = 6 slot 18:00–20:30; `"6"`,`"7"` T7–CN = 08:00–10:30 & 14:00–16:30).
+    `buildAllowedSlotsByWeekday()` bung từ `weeklyHours`; `saveWeeklyHours()`
+    tự ghi kèm trường này. `schedule_overrides/{date}` thêm mảng phẳng
+    `customSlotTimes`, `saveScheduleOverride()` tự sinh từ `customSlots`.
+  - Rules helper `isValidClinicSlot(date, slot, slotStartAt)`: bước 30 phút;
+    `localTs = slotStartAt + 7h`, `dow = string(localTs.dayOfWeek())`;
+    năm/tháng/ngày/giờ/phút của `localTs` phải khớp `date` + `slot`; slot nằm
+    trong `allowedSlotsByWeekday[dow]` (fallback 2 mảng cố định nếu chưa có doc)
+    HOẶC `customSlotTimes`. Gọi trong `appointments` allow create; `slot_counters`
+    được bảo vệ qua `newAppointmentMatches()` trong cùng transaction.
+  - `BookPage`: "Lịch của tôi" che mờ SĐT (`0912***678`), không hiện
+    `guestDob`/ghi chú, thêm nút **Xóa danh sách trên máy này** (chỉ xóa key
+    `localStorage`, không hủy lịch thật); thẻ xác nhận có dòng hotline/Zalo
+    **0973792103** cho trường hợp mở từ Zalo/Facebook hoặc đổi thiết bị.
+    Toàn app dùng `browserLocalPersistence`; ONLINE-ONLY, mất mạng khóa nút
+    đặt/hủy (không còn pendingWrites/hàng đợi ghi offline).
+  - Test: **78 unit** (không đổi) và **59 Rules** (54 cũ + 5 mới: 02:00/18:15,
+    08:00 T2, 18:00 CN, giả mạo `slotStartAt` CN với `scheduledDate` T2, hợp lệ
+    T2 18:00 + T7 08:30 + `customSlotTimes`) pass trên Emulator (JRE Temurin 21
+    ở `/tmp/opencode`, cổng 18080 tạm vì 8080 bận).
+
 ## Chưa xong
 
 - Dell5468 không có Java hệ thống; Rules test chạy được bằng JRE Temurin 21
-  portable ở `/tmp/opencode` (54/54 pass sau refraction-002b). Vẫn cần CI xác
+  portable ở `/tmp/opencode` (59/59 pass sau booking-fix-001). Vẫn cần CI xác
   nhận lại và nên cài Java cố định trên máy.
 - Cổng tra cứu `/#/lookup?t=` vẫn là placeholder: task refraction-001 mới tạo
   token + QR, chưa đọc payload/khôi phục bệnh án.

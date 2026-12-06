@@ -59,10 +59,9 @@ Chạy riêng test Rules khi emulator đã bật: `npm run test:rules:run`.
 Unit test ở `test/unit/*.test.ts`; Rules test ở `test/rules/*.test.ts` dùng
 `@firebase/rules-unit-testing`.
 Hiện có **78 unit test** (22 book-001 + 19 clinical + 30 refraction + 7 BCVA)
-và **54 Rules test** (39 cũ + 9 refraction-001 + 2 trần 90 ngày 002a và các ca
-VA/share payload/prism/PD gần; xem chi tiết lịch sử 002a/002b trong
-`docs/STATE.md`; gồm token anonymous còn hạn/hết hạn/thu hồi, cấm list, staff
-tạo/thu hồi, lensType ngoài enum, axis 181, cấm xóa refraction).
+và **59 Rules test** (54 cũ + 5 booking-fix-001 cho slotTime; gồm token
+anonymous còn hạn/hết hạn/thu hồi, cấm list, staff tạo/thu hồi, lensType ngoài
+enum, axis 181, cấm xóa refraction; xem chi tiết lịch sử trong `docs/STATE.md`).
 CI chạy các bước trên mỗi push `main`: https://github.com/drthe92/pk-mat/actions
 
 ## Module Đặt lịch (`/book`)
@@ -77,16 +76,26 @@ CI chạy các bước trên mỗi push `main`: https://github.com/drthe92/pk-ma
   Khi slot vừa đầy báo *"Khung giờ vừa đầy, vui lòng chọn giờ khác"*.
 - ID counter bám đúng Rules: `slot_counters/{YYYY-MM-DD_HHmm}` (không dấu hai
   chấm), ví dụ `2026-12-08_1800`.
+- Rules **siết `slotTime`**: slot phải đúng bước 30 phút, `slotStartAt` khớp
+  chính xác `scheduledDate` + `scheduledSlot` theo giờ VN (UTC+7), và thuộc
+  `clinic_config/schedule.allowedSlotsByWeekday` (key `"1"`..`"7"`, 1 = T2 …
+  7 = CN; chưa có doc thì fallback T2–T6 18–21h / T7–CN 8–11h & 14–17h) hoặc
+  `schedule_overrides/{date}.customSlotTimes`. `saveWeeklyHours` /
+  `saveScheduleOverride` tự sinh 2 trường bung sẵn này.
 - Khách tự hủy trước giờ hẹn: 1 transaction đổi `status` sang `cancelled` và
   giảm counter đúng 1 kèm `cancelledApptId` (khớp `ownerCancel` +
   `cancelCounterLinked`).
 - Trang đặt lịch **online-only**: mất mạng hiện “Mất kết nối mạng — hệ thống
-  tạm dừng, vui lòng kết nối lại” và khóa nút đặt; transaction không chạy khi
-  offline.
+  tạm dừng, vui lòng kết nối lại” và khóa nút đặt/hủy; transaction không chạy
+  khi offline. Toàn app dùng **`browserLocalPersistence`** (AuthGuard đã bỏ
+  session persistence), không có cancel token/link riêng.
 - "Lịch của tôi" chỉ liệt kê lịch của phiên hiện tại. Rules **cấm anonymous
   `list` appointments**, nên repository lưu ID lịch đã đặt theo UID trong
   `localStorage` rồi `get` từng document (chủ lịch được `get`), không query
-  toàn bộ collection.
+  toàn bộ collection. Danh sách **che mờ SĐT** (`0912***678`), không hiện
+  ngày sinh/ghi chú, có nút **“Xóa danh sách trên máy này”** (chỉ xóa key
+  `localStorage` local). Thẻ xác nhận nhắc hotline/Zalo **0973792103** khi
+  khách mở từ Zalo/Facebook hoặc đổi thiết bị.
 
 ## Khu vực phòng khám (`/clinic`)
 
