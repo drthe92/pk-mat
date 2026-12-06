@@ -5,9 +5,14 @@ import {
   buildLookupUrl,
   buildMedicalRecordHtml,
   buildPrescriptionHtml,
+  deriveTokenTtlDays,
   formatPrintDate,
+  formatTokenExpiryCountdown,
+  formatTokenExpiryText,
   formatVietnamDate,
   formatWeightKg,
+  normalizeTokenTtlDays,
+  remainingTokenDays,
   type GlassesRxPrintData,
   type MedicalRecordPrintData,
   type PrescriptionPrintData,
@@ -249,6 +254,87 @@ describe('printEngine — định dạng', () => {
   })
 })
 
+describe('printEngine — hạn dùng link tra cứu', () => {
+  const DAY = 24 * 60 * 60 * 1000
+  const EXPIRES = new Date('2027-01-05T00:00:00Z')
+
+  it('chỉ nhận TTL 7/30/90; ngoài khoảng trả null', () => {
+    expect(normalizeTokenTtlDays(7)).toBe(7)
+    expect(normalizeTokenTtlDays(30)).toBe(30)
+    expect(normalizeTokenTtlDays(90)).toBe(90)
+    expect(normalizeTokenTtlDays(45)).toBeNull()
+    expect(normalizeTokenTtlDays(0)).toBeNull()
+    expect(normalizeTokenTtlDays(null)).toBeNull()
+  })
+
+  it('suy N từ expiresAt - createdAt, chỉ nhận đúng 7/30/90', () => {
+    expect(deriveTokenTtlDays(EXPIRES, new Date(EXPIRES.getTime() - 7 * DAY))).toBe(
+      7,
+    )
+    expect(
+      deriveTokenTtlDays(EXPIRES, new Date(EXPIRES.getTime() - 30 * DAY)),
+    ).toBe(30)
+    expect(
+      deriveTokenTtlDays(EXPIRES, new Date(EXPIRES.getTime() - 90 * DAY)),
+    ).toBe(90)
+    expect(
+      deriveTokenTtlDays(EXPIRES, new Date(EXPIRES.getTime() - 45 * DAY)),
+    ).toBeNull()
+  })
+
+  it('định dạng đủ 7/30/90 ngày', () => {
+    for (const days of [7, 30, 90] as const) {
+      expect(formatTokenExpiryText({ expiresAt: EXPIRES, ttlDays: days })).toBe(
+        `Link hết hạn sau ${days} ngày (đến 05/01/2027)`,
+      )
+    }
+  })
+
+  it('token đã gia hạn 90 ngày: suy từ createdAt cũ + expiresAt mới', () => {
+    const createdAt = new Date('2026-10-07T00:00:00Z')
+    expect(deriveTokenTtlDays(EXPIRES, createdAt)).toBe(90)
+    expect(formatTokenExpiryText({ expiresAt: EXPIRES, createdAt })).toBe(
+      'Link hết hạn sau 90 ngày (đến 05/01/2027)',
+    )
+  })
+
+  it('hết hạn hôm nay và đã hết hạn trước đó', () => {
+    const now = new Date('2027-01-05T03:00:00Z')
+    expect(
+      formatTokenExpiryText({
+        expiresAt: new Date('2027-01-05T01:00:00Z'),
+        ttlDays: 30,
+        now,
+      }),
+    ).toBe('Link hết hạn hôm nay (05/01/2027)')
+    expect(
+      formatTokenExpiryText({
+        expiresAt: new Date('2027-01-04T01:00:00Z'),
+        ttlDays: 30,
+        now,
+      }),
+    ).toBe('Link đã hết hạn (04/01/2027)')
+  })
+
+  it('ngoài 7/30/90 chỉ in ngày hết hạn như cũ', () => {
+    expect(formatTokenExpiryText({ expiresAt: EXPIRES, ttlDays: 45 })).toBe(
+      'Hiệu lực đến 05/01/2027',
+    )
+    expect(formatTokenExpiryText({ expiresAt: null, ttlDays: 30 })).toBe('')
+  })
+
+  it('nhãn Dashboard: còn N ngày / hết hạn hôm nay', () => {
+    const now = new Date('2026-12-06T03:00:00Z')
+    expect(remainingTokenDays(EXPIRES, now)).toBe(30)
+    expect(formatTokenExpiryCountdown(EXPIRES, now)).toBe(
+      'Hết hạn sau 30 ngày (05/01/2027)',
+    )
+    expect(
+      formatTokenExpiryCountdown(new Date('2026-12-06T10:00:00Z'), now),
+    ).toBe('Hết hạn hôm nay (06/12/2026)')
+  })
+})
+
 describe('printEngine — MedicalRecordPrint', () => {
   it('in đủ trường bắt buộc, BCVA lấy từ encounters.va', () => {
     const html = buildMedicalRecordHtml(medicalData('clinic'))
@@ -429,6 +515,48 @@ describe('printEngine — GlassesRxPrint', () => {
     )
     expect(html).toContain('<svg id="qr-clinic">')
     expect(html).toContain('Quét mã để xem bệnh án/đơn kính')
+  })
+
+  it('dưới QR in số ngày hiệu lực; không lọt dataQualityFlags/ghi chú/PII', () => {
+    const html = buildMedicalRecordHtml({
+      ...medicalData('clinic', {
+        qrSvg: '<svg id="qr-safe"></svg>',
+        tokenTtlDays: 30,
+      }),
+      dataQualityFlags: ['legacyRawVa', 'LEGACY_VA_SECRET'],
+    } as MedicalRecordPrintData)
+    expect(html).toContain('Quét mã để xem bệnh án/đơn kính')
+    expect(html).toContain('Link hết hạn sau 30 ngày (đến 05/01/2027)')
+
+    const qrStart = html.indexOf('<svg id="qr-safe">')
+    const qrNote = html.slice(qrStart, html.indexOf('</div>', qrStart))
+    expect(qrNote).not.toContain('dataQualityFlags')
+    expect(qrNote).not.toContain('LEGACY_VA_SECRET')
+    expect(qrNote).not.toContain(INTERNAL_NOTE)
+    for (const value of PII_VALUES) {
+      expect(qrNote).not.toContain(value)
+    }
+  })
+
+  it('portal có TTL thì dùng cùng dòng "hết hạn sau N ngày"', () => {
+    const html = buildGlassesRxHtml(
+      glassesData('portal', { tokenTtlDays: 7 }),
+    )
+    expect(html).toContain(
+      'Bản in từ Cổng tra cứu — Link hết hạn sau 7 ngày (đến 05/01/2027)',
+    )
+    expect(html).not.toContain('<svg')
+  })
+
+  it('portal thiếu ttlDays thì suy N từ createdAt (30 ngày)', () => {
+    const html = buildGlassesRxHtml(
+      glassesData('portal', {
+        tokenCreatedAt: new Date('2026-12-06T00:00:00Z'),
+      }),
+    )
+    expect(html).toContain(
+      'Bản in từ Cổng tra cứu — Link hết hạn sau 30 ngày (đến 05/01/2027)',
+    )
   })
 })
 

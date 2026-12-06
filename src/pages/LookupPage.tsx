@@ -6,6 +6,7 @@ import {
   type ShareTokenLookupResult,
 } from '../core/repositories'
 import {
+  formatTokenExpiryText,
   printSections,
   type GlassesRxPrintData,
   type PrescriptionPrintData,
@@ -14,6 +15,7 @@ import {
 } from '../core/printEngine'
 import {
   LOOKUP_MESSAGES,
+  lookupPublicMessage,
   parseLookupToken,
 } from '../core/lookup/tokenStatus'
 import { LENS_TYPE_LABELS } from '../core/validators/refraction'
@@ -31,10 +33,6 @@ function formatIsoDate(value: string | null | undefined): string {
   const [year, month, day] = value.split('-')
   if (!year || !month || !day) return value
   return `${day}/${month}/${year}`
-}
-
-function formatDate(value: Date): string {
-  return value.toLocaleDateString('vi-VN')
 }
 
 function genderLabel(value: string): string {
@@ -68,6 +66,8 @@ function buildPortalSections(
   clinicInfo: ClinicInfo | null,
   payload: ShareTokenPayload,
   expiresAt: Date,
+  ttlDays?: number | null,
+  createdAt?: Date | null,
 ): PrintSection[] {
   const encounter = payload.encounter
   const patient: PrintPatient = {
@@ -109,6 +109,8 @@ function buildPortalSections(
             }
           : null,
         expiresAt,
+        tokenTtlDays: ttlDays ?? null,
+        tokenCreatedAt: createdAt ?? null,
       },
     },
   ]
@@ -123,6 +125,8 @@ function buildPortalSections(
       items,
       generalAdvice: encounter.generalAdvice ?? '',
       expiresAt,
+      tokenTtlDays: ttlDays ?? null,
+      tokenCreatedAt: createdAt ?? null,
     }
     sections.push({ type: 'prescription', data: prescription })
   }
@@ -140,6 +144,8 @@ function buildPortalSections(
       lensTypeNote: encounter.lensTypeNote ?? '',
       instructions: encounter.instructions ?? '',
       expiresAt,
+      tokenTtlDays: ttlDays ?? null,
+      tokenCreatedAt: createdAt ?? null,
     }
     sections.push({ type: 'glasses', data: glasses })
   }
@@ -237,6 +243,8 @@ function HistoryList({ history }: { history: ShareTokenHistoryItem[] }) {
 function LookupRecord({
   tokenId,
   expiresAt,
+  ttlDays,
+  createdAt,
   payload,
   online,
   printing,
@@ -245,6 +253,8 @@ function LookupRecord({
 }: {
   tokenId: string
   expiresAt: Date
+  ttlDays?: number | null
+  createdAt?: Date | null
   payload: ShareTokenPayload
   online: boolean
   printing: boolean
@@ -257,6 +267,11 @@ function LookupRecord({
   const prescriptionItems = encounter.prescriptionItems ?? []
   const va = encounter.va ?? null
   const iop = encounter.iop ?? null
+  const expiryText = formatTokenExpiryText({
+    expiresAt,
+    ttlDays,
+    createdAt,
+  })
 
   return (
     <div className="space-y-4">
@@ -276,7 +291,7 @@ function LookupRecord({
         </div>
         <div className="lookup-no-print flex flex-wrap items-center gap-2">
           <span className="rounded-full bg-teal-50 px-3 py-1 text-xs font-medium text-teal-800">
-            Hiệu lực đến {formatDate(expiresAt)}
+            {expiryText}
           </span>
           <button
             type="button"
@@ -462,8 +477,8 @@ function LookupRecord({
       </Card>
 
       <p className="text-xs text-slate-500">
-        Bản in từ Cổng tra cứu — Hiệu lực đến {formatDate(expiresAt)}. Trang
-        chỉ đọc, không có chức năng sửa/xóa.
+        Bản in từ Cổng tra cứu — {expiryText}. Trang chỉ đọc, không có chức năng
+        sửa/xóa.
       </p>
     </div>
   )
@@ -574,6 +589,10 @@ export function LookupPage() {
         clinicInfo,
         active.payload,
         active.expiresAt.toDate(),
+        active.ttlDays ?? null,
+        typeof active.createdAt?.toDate === 'function'
+          ? active.createdAt.toDate()
+          : null,
       )
       const opened = await printSections(
         sections,
@@ -682,7 +701,7 @@ export function LookupPage() {
           {!loading && online && result && !active && (
             <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 shadow-sm sm:p-6">
               <p className="font-semibold">Không mở được hồ sơ</p>
-              <p className="mt-1">{result.message}</p>
+              <p className="mt-1">{lookupPublicMessage(result.state)}</p>
               <p className="mt-2">
                 Vui lòng liên hệ Phòng khám Mắt Cầu Vồng qua hotline/Zalo{' '}
                 <strong>{HOTLINE}</strong> để được cấp link mới.
@@ -695,6 +714,12 @@ export function LookupPage() {
               <LookupRecord
                 tokenId={active.id}
                 expiresAt={active.expiresAt.toDate()}
+                ttlDays={active.ttlDays ?? null}
+                createdAt={
+                  typeof active.createdAt?.toDate === 'function'
+                    ? active.createdAt.toDate()
+                    : null
+                }
                 payload={active.payload}
                 online={online}
                 printing={printing}

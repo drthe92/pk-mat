@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   LOOKUP_MESSAGES,
+  PUBLIC_LINK_ERROR_MESSAGE,
   classifyShareTokenStatus,
+  lookupPublicMessage,
   parseLookupToken,
 } from '../../src/core/lookup/tokenStatus'
 import {
@@ -203,6 +205,23 @@ describe('classifyShareTokenStatus — phân biệt trạng thái token', () => 
     expect(LOOKUP_MESSAGES.revoked).toContain('thu hồi')
     expect(LOOKUP_MESSAGES.not_found).toContain('không tồn tại')
     expect(LOOKUP_MESSAGES.offline).toContain('kết nối mạng')
+  })
+})
+
+describe('lookupPublicMessage — không phân biệt lý do link lỗi', () => {
+  it('not_found/expired/revoked/denied dùng đúng một câu chung', () => {
+    const states = ['not_found', 'expired', 'revoked', 'denied'] as const
+    const messages = states.map((state) => lookupPublicMessage(state))
+    expect(new Set(messages).size).toBe(1)
+    expect(messages[0]).toBe(PUBLIC_LINK_ERROR_MESSAGE)
+    expect(messages[0]).toContain('Không mở được link tra cứu')
+    expect(messages[0]).not.toMatch(/không tồn tại|hết hạn|thu hồi/)
+  })
+
+  it('offline/error vẫn có thông báo riêng, active rỗng', () => {
+    expect(lookupPublicMessage('offline')).toBe(LOOKUP_MESSAGES.offline)
+    expect(lookupPublicMessage('error')).toBe(LOOKUP_MESSAGES.error)
+    expect(lookupPublicMessage('active')).toBe('')
   })
 })
 

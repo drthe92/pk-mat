@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-06 12:25 UTC (migrate-001)
+Cập nhật: 2026-12-06 13:32 UTC (lookup-qr-expiry-001)
 
 ## Đã xong
 
@@ -284,6 +284,24 @@ Cập nhật: 2026-12-06 12:25 UTC (migrate-001)
     ngoài interface TypeScript (Rules không chặn), cần giữ khi ghi thật.
   - Test: `npm run lint` 0 lỗi, `npm run typecheck` 0 lỗi, `npm run build`
     pass; dry-run 2 lần cùng fingerprint `efe50a9a0d59a9e6`, cùng số đếm.
+
+- **lookup-qr-expiry-001 (2026-12-06 13:32 UTC):** hiện số ngày hết hạn dưới QR.
+  - `printEngine`: `formatTokenExpiryText()` in dòng
+    “Link hết hạn sau N ngày (đến DD/MM/YYYY)” dưới QR mode clinic và trong
+    `footerBlock` portal; `formatTokenExpiryCountdown()` cho nhãn Dashboard.
+    N ưu tiên `ttlDays` đã lưu, thiếu thì suy `expiresAt - createdAt` (làm tròn,
+    chỉ nhận đúng 7/30/90; ngoài khoảng giữ câu cũ “Hiệu lực đến …”). Không đổi
+    layout A4, không thêm QR.
+  - `LookupPage`: badge + dòng cuối trang dùng cùng câu; truyền `ttlDays`/
+    `createdAt` của token vào builder portal. Báo lỗi link dùng
+    `lookupPublicMessage()` — một câu chung cho không tồn tại/hết hạn/thu hồi/
+    bị từ chối, không phân biệt lý do (chốt 6/12/2026).
+  - `ClinicPage` (khối “Link đang hoạt động”): nhãn đổi thành
+    “Hết hạn sau N ngày (DD/MM/YYYY)” / “Hết hạn hôm nay”.
+  - Test: **123 unit** (111 cũ + 12 mới: TTL 7/30/90, gia hạn 90, hết hạn hôm
+    nay, ngoài khoảng, countdown, portal suy từ createdAt, dòng dưới QR không
+    lọt `dataQualityFlags`/`internalDoctorNote`/PII, thông báo link lỗi chung).
+    Rules không đổi.
 
 ## Chưa xong
 

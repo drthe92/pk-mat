@@ -89,6 +89,95 @@ export function formatPrintDate(value: Date | string | null | undefined): string
   return formatVietnamDate(value)
 }
 
+/* ------------------------------------------------------------------ */
+/* Hạn dùng link tra cứu (dưới QR / badge Portal / Dashboard)         */
+/* ------------------------------------------------------------------ */
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/** Chỉ 3 mốc TTL được phép hiển thị; giá trị khác không đoán. */
+export const TOKEN_TTL_DISPLAY_DAYS = [7, 30, 90] as const
+export type TokenTtlDisplayDays = (typeof TOKEN_TTL_DISPLAY_DAYS)[number]
+
+export function normalizeTokenTtlDays(
+  value: number | null | undefined,
+): TokenTtlDisplayDays | null {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return null
+  }
+  const days = Math.round(value)
+  return days === 7 || days === 30 || days === 90 ? days : null
+}
+
+/**
+ * Suy TTL từ `expiresAt - createdAt` khi builder chỉ có 2 mốc này.
+ * Làm tròn ngày nhưng chỉ nhận đúng 7/30/90; ngoài khoảng trả null.
+ */
+export function deriveTokenTtlDays(
+  expiresAt: Date | null | undefined,
+  createdAt: Date | null | undefined,
+): TokenTtlDisplayDays | null {
+  if (!expiresAt || !createdAt) return null
+  const diff = expiresAt.getTime() - createdAt.getTime()
+  if (!Number.isFinite(diff) || diff <= 0) return null
+  return normalizeTokenTtlDays(diff / DAY_MS)
+}
+
+export interface TokenExpiryTextInput {
+  expiresAt: Date | null | undefined
+  /** `ttlDays` đã lưu trên `share_tokens`; ưu tiên hơn suy từ ngày. */
+  ttlDays?: number | null
+  /** Dùng khi builder chỉ nhận `expiresAt`; suy N = expiresAt - createdAt. */
+  createdAt?: Date | null
+  /** Truyền khi cần chặn token đã hết hạn (badge/UI); builder không truyền. */
+  now?: Date | null
+}
+
+/**
+ * Dòng hạn dùng link tra cứu:
+ * - Biết TTL 7/30/90 → "Link hết hạn sau N ngày (đến DD/MM/YYYY)".
+ * - Quá hạn (chỉ khi truyền `now`) → "Link đã hết hạn ..." / "hết hạn hôm nay".
+ * - Không suy được TTL → giữ câu cũ "Hiệu lực đến DD/MM/YYYY".
+ */
+export function formatTokenExpiryText(input: TokenExpiryTextInput): string {
+  if (!input.expiresAt) return ''
+  const date = formatPrintDate(input.expiresAt)
+  const now = input.now ?? null
+  if (now && input.expiresAt.getTime() <= now.getTime()) {
+    return formatPrintDate(input.expiresAt) === formatPrintDate(now)
+      ? `Link hết hạn hôm nay (${date})`
+      : `Link đã hết hạn (${date})`
+  }
+  const ttl =
+    normalizeTokenTtlDays(input.ttlDays) ??
+    deriveTokenTtlDays(input.expiresAt, input.createdAt)
+  return ttl
+    ? `Link hết hạn sau ${ttl} ngày (đến ${date})`
+    : `Hiệu lực đến ${date}`
+}
+
+/** Số ngày còn lại (làm tròn lên), 0 khi đã hết hạn. */
+export function remainingTokenDays(
+  expiresAt: Date,
+  now: Date = new Date(),
+): number {
+  const diff = expiresAt.getTime() - now.getTime()
+  return diff <= 0 ? 0 : Math.ceil(diff / DAY_MS)
+}
+
+/** Nhãn Dashboard: "Hết hạn sau N ngày (DD/MM/YYYY)" hoặc hết hạn hôm nay. */
+export function formatTokenExpiryCountdown(
+  expiresAt: Date,
+  now: Date = new Date(),
+): string {
+  const date = formatPrintDate(expiresAt)
+  if (formatPrintDate(expiresAt) === formatPrintDate(now)) {
+    return `Hết hạn hôm nay (${date})`
+  }
+  const days = remainingTokenDays(expiresAt, now)
+  return days > 0 ? `Hết hạn sau ${days} ngày (${date})` : `Đã hết hạn (${date})`
+}
+
 function escapeHtml(value: string): string {
   return value
     .replace(/&/g, '&amp;')
@@ -209,6 +298,10 @@ export interface MedicalRecordPrintData {
   } | null
   tokenId?: string | null
   expiresAt?: Date | null
+  /** TTL đã lưu trên `share_tokens` (7/30/90); ưu tiên để in số ngày. */
+  tokenTtlDays?: number | null
+  /** Chỉ dùng khi thiếu `tokenTtlDays`: suy N từ expiresAt - createdAt. */
+  tokenCreatedAt?: Date | null
   qrSvg?: string | null
 }
 
@@ -226,6 +319,10 @@ export interface PrescriptionPrintData {
   internalDoctorNote?: string
   tokenId?: string | null
   expiresAt?: Date | null
+  /** TTL đã lưu trên `share_tokens` (7/30/90); ưu tiên để in số ngày. */
+  tokenTtlDays?: number | null
+  /** Chỉ dùng khi thiếu `tokenTtlDays`: suy N từ expiresAt - createdAt. */
+  tokenCreatedAt?: Date | null
   qrSvg?: string | null
 }
 
@@ -250,6 +347,10 @@ export interface GlassesRxPrintData {
   internalDoctorNote?: string
   tokenId?: string | null
   expiresAt?: Date | null
+  /** TTL đã lưu trên `share_tokens` (7/30/90); ưu tiên để in số ngày. */
+  tokenTtlDays?: number | null
+  /** Chỉ dùng khi thiếu `tokenTtlDays`: suy N từ expiresAt - createdAt. */
+  tokenCreatedAt?: Date | null
   qrSvg?: string | null
 }
 
@@ -398,15 +499,23 @@ function qrBlock(
   mode: PrintMode,
   qrSvg: string | null | undefined,
   expiresAt: Date | null | undefined,
+  tokenTtlDays?: number | null,
+  tokenCreatedAt?: Date | null,
 ): string {
+  const expiryText =
+    formatTokenExpiryText({
+      expiresAt,
+      ttlDays: tokenTtlDays,
+      createdAt: tokenCreatedAt,
+    }) || `Hiệu lực đến ${formatPrintDate(expiresAt)}`
   if (mode === 'portal') {
-    return `<div class="qr portal-qr"><p class="qr-note">Bản in từ Cổng tra cứu — Hiệu lực đến ${escapeHtml(
-      formatPrintDate(expiresAt),
+    return `<div class="qr portal-qr"><p class="qr-note">Bản in từ Cổng tra cứu — ${escapeHtml(
+      expiryText,
     )}</p></div>`
   }
   if (!qrSvg || !expiresAt) return ''
-  return `<div class="qr">${qrSvg}<p class="qr-note">Quét mã để xem bệnh án/đơn kính — Hiệu lực đến ${escapeHtml(
-    formatPrintDate(expiresAt),
+  return `<div class="qr">${qrSvg}<p class="qr-note">Quét mã để xem bệnh án/đơn kính</p><p class="qr-note">${escapeHtml(
+    expiryText,
   )}</p></div>`
 }
 
@@ -425,11 +534,19 @@ function footerBlock(
     clinicInfo: ClinicInfo | null
     qrSvg?: string | null
     expiresAt?: Date | null
+    tokenTtlDays?: number | null
+    tokenCreatedAt?: Date | null
   },
   role: string,
 ): string {
   return `<div class="footer">
-    ${qrBlock(data.mode, data.qrSvg, data.expiresAt)}
+    ${qrBlock(
+      data.mode,
+      data.qrSvg,
+      data.expiresAt,
+      data.tokenTtlDays,
+      data.tokenCreatedAt,
+    )}
     ${signatureBlock(data.clinicInfo, role)}
   </div>`
 }

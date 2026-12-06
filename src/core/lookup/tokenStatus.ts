@@ -34,6 +34,20 @@ export const LOOKUP_MESSAGES = {
   invalid_input: 'Mã tra cứu không hợp lệ. Dán đúng link QR hoặc mã 43 ký tự.',
 } as const
 
+/**
+ * Thông báo HIỂN THỊ cho người tra cứu khi link lỗi — cố ý giống nhau cho
+ * không tồn tại / hết hạn / đã thu hồi / bị từ chối, không phân biệt lý do.
+ */
+export const PUBLIC_LINK_ERROR_MESSAGE =
+  'Không mở được link tra cứu. Vui lòng liên hệ phòng khám để được cấp link mới.'
+
+export function lookupPublicMessage(state: ShareTokenLookupState): string {
+  if (state === 'active') return ''
+  if (state === 'offline') return LOOKUP_MESSAGES.offline
+  if (state === 'error') return LOOKUP_MESSAGES.error
+  return PUBLIC_LINK_ERROR_MESSAGE
+}
+
 export function lookupMessage(state: ShareTokenLookupState): string {
   switch (state) {
     case 'active':

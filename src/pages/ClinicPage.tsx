@@ -49,7 +49,7 @@ import {
   type PatientDraftErrors,
   type RefractionValidationInput,
 } from '../core/validators'
-import { printGlassesRx, buildLookupUrl, printMedicalRecord, printPrescription, type PrintPatient } from '../core/printEngine'
+import { printGlassesRx, buildLookupUrl, formatTokenExpiryCountdown, printMedicalRecord, printPrescription, type PrintPatient } from '../core/printEngine'
 import { currentUserIsStaff } from '../core/auth/staffClaim'
 import type {
   ContactLensSpec,
@@ -1943,7 +1943,11 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
 
   async function ensureShareTokenForPrint(
     finalRx: FinalRefraction | null,
-  ): Promise<{ tokenId: string; expiresAt: Date } | null> {
+  ): Promise<{
+    tokenId: string
+    expiresAt: Date
+    ttlDays: number
+  } | null> {
     if (!encounter) return null
     const payload = buildSharePayload(finalRx)
     if (!payload) return null
@@ -1962,7 +1966,11 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     setShareLink(url)
     setShareExpiresAt(token.expiresAt.toDate())
     await refreshShareTokens()
-    return { tokenId: token.tokenId, expiresAt: token.expiresAt.toDate() }
+    return {
+      tokenId: token.tokenId,
+      expiresAt: token.expiresAt.toDate(),
+      ttlDays: token.ttlDays,
+    }
   }
 
   async function handlePrintMedicalRecord() {
@@ -2009,6 +2017,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         glassesRx: glasses,
         tokenId: token.tokenId,
         expiresAt: token.expiresAt,
+        tokenTtlDays: token.ttlDays,
       })
       if (!opened) {
         setPrintError(
@@ -2050,6 +2059,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         generalAdvice: '',
         tokenId: token.tokenId,
         expiresAt: token.expiresAt,
+        tokenTtlDays: token.ttlDays,
       })
       if (!opened) {
         setPrintError(
@@ -2229,6 +2239,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         instructions: input.instructions,
         tokenId,
         expiresAt,
+        tokenTtlDays: token.ttlDays,
       })
       if (!opened) {
         setRefractionError(
@@ -3600,8 +3611,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                       {token.id.slice(0, 12)}…
                     </code>
                     <span className="text-xs text-slate-500">
-                      Hết hạn {token.expiresAt.toDate().toLocaleDateString('vi-VN')}
-                      {token.ttlDays ? ` · ${token.ttlDays} ngày` : ''}
+                      {formatTokenExpiryCountdown(token.expiresAt.toDate())}
                     </span>
                     <span className="ml-auto flex gap-2">
                       <button
