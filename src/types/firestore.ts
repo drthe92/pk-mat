@@ -1,0 +1,405 @@
+/**
+ * Kiểu dữ liệu Firestore cho Phase 1 — theo schema §3 (Phần A) và các sửa đổi
+ * đã chốt ở Phần B của docs/design-neon-2026-12-06.md.
+ *
+ * Quy ước:
+ * - Ngày thuần (DOB, ngày hẹn, ngày khám) là chuỗi ISO "YYYY-MM-DD".
+ * - Giờ slot là chuỗi "HH:mm".
+ * - Mốc thời gian hệ thống là Firestore Timestamp.
+ * - Thị lực (VA) luôn là string, không bao giờ parse thành số/Date.
+ * - Document ID không nằm trong interface; dùng WithId<T> khi cần.
+ *
+ * TODO: các DTO ghi (serverTimestamp, FieldValue) sẽ được tách riêng khi viết
+ * repositories; Phase 1 scaffold chỉ khai báo dữ liệu đọc/ghi đã lưu.
+ */
+
+import type { Timestamp } from 'firebase/firestore'
+
+export type IsoDate = string
+export type IsoTime = string
+export type Weekday = 0 | 1 | 2 | 3 | 4 | 5 | 6
+export type Eye = 'OD' | 'OS' | 'OU'
+export type Gender = 'M' | 'F' | 'O'
+
+export type WithId<T> = T & { id: string }
+
+/* ------------------------------------------------------------------ */
+/* Nhân sự / cấu hình phòng khám                                       */
+/* ------------------------------------------------------------------ */
+
+/** Bản ghi đối chiếu Custom Claim `staff: true` (nguồn quyền là claim). */
+export interface StaffUser {
+  email: string
+  displayName: string
+  role: 'owner' | 'staff'
+  active: boolean
+  createdAt: Timestamp
+  updatedAt: Timestamp
+}
+
+export interface DayHours {
+  start: IsoTime
+  end: IsoTime
+}
+
+export interface ClinicInfo {
+  name: string
+  address: string
+  phone: string
+  doctorName: string
+}
+
+/** Document `clinic_config/schedule`. */
+export interface ClinicSchedule {
+  slotDurationMin: number
+  maxPatientsPerSlot: number
+  maxAdvanceDays: number
+  timezone: 'Asia/Ho_Chi_Minh'
+  weeklyHours: Record<Weekday, DayHours[]>
+  clinicInfo: ClinicInfo
+  updatedAt: Timestamp
+  updatedBy: string
+}
+
+/** Document `schedule_overrides/{YYYY-MM-DD}`. Doc ID chính là ngày ISO. */
+export interface ScheduleOverride {
+  isClosed: boolean
+  closedSlots: IsoTime[]
+  customSlots: DayHours[] | null
+  maxPatientsPerSlot: number | null
+  /** Chỉ để hiển thị; logic không được đọc trường này. */
+  reason: string | null
+  updatedAt: Timestamp
+  updatedBy: string
+}
+
+/* ------------------------------------------------------------------ */
+/* Đặt lịch                                                            */
+/* ------------------------------------------------------------------ */
+
+export type AppointmentStatus =
+  | 'booked'
+  | 'checked_in'
+  | 'completed'
+  | 'cancelled'
+  | 'no_show'
+
+/**
+ * Document `appointments/{appointmentId}` (Firestore auto-ID).
+ * Khách đặt online chưa xác thực nên patientId/encounterId để null;
+ * liên kết hồ sơ diễn ra ở bước tiếp nhận.
+ */
+export interface Appointment {
+  guestName: string
+  guestPhone: string
+  dob: IsoDate | null
+  scheduledDate: IsoDate
+  scheduledSlot: IsoTime
+  /** Dùng cho Rules: phải > request.time và <= request.time + 7 ngày. */
+  slotStartAt: Timestamp
+  note: string
+  status: AppointmentStatus
+  /** Anonymous UID hoặc staff UID. */
+  bookedByUid: string
+  patientId: string | null
+  encounterId: string | null
+  createdAt: Timestamp
+  updatedAt: Timestamp
+}
+
+/**
+ * Document `slot_counters/{YYYY-MM-DD_HHmm}` (Phần B).
+ * Chỉ chứa số đếm, không chứa PII.
+ */
+export interface SlotCounter {
+  date: IsoDate
+  slotTime: IsoTime
+  count: number
+  /** Appointment vừa tạo trong cùng transaction — Rules dùng để liên kết. */
+  lastApptId: string | null
+  updatedAt: Timestamp
+}
+
+/**
+ * @deprecated Phần A đề xuất `slotAvailability/{YYYY-MM-DD}` với map counts.
+ * Phần B đã chốt dùng `slot_counters`. Giữ kiểu này chỉ để đối chiếu/migrate.
+ */
+export interface SlotAvailabilityDay {
+  date: IsoDate
+  counts: Record<IsoTime, number>
+  closedAllDay: boolean
+  closedSlots: IsoTime[]
+  lastApptId: string | null
+  updatedAt: Timestamp
+}
+
+/* ------------------------------------------------------------------ */
+/* Bệnh nhân                                                           */
+/* ------------------------------------------------------------------ */
+
+export interface Guardian {
+  name: string
+  relation: string
+  phone: string
+}
+
+/** Document `patients/{patientId}` (Firestore auto-ID). */
+export interface Patient {
+  /** Mã hiển thị thân thiện, ví dụ CV-260125. */
+  patientCode: string
+  /** Khóa đối chiếu hệ cũ, ví dụ NGUYENVANA-19800101. */
+  legacyPatientId: string | null
+  fullName: string
+  /** Tên không dấu, chữ thường — hỗ trợ tìm kiếm prefix. */
+  fullNameNormalized: string
+  dob: IsoDate
+  gender: Gender
+  phone: string
+  secondaryPhone: string | null
+  nationalId: string | null
+  address: string | null
+  /** Bắt buộc khác null khi trẻ < 72 tháng tuổi. */
+  guardian: Guardian | null
+  /**
+   * Cờ do validator tính từ dob (< 72 tháng). Rules không tự tính được tháng
+   * từ chuỗi ISO; Phase 1 dùng cờ này + guardian để chặn lưu thiếu.
+   * TODO: kiểm tra lại quy tắc tháng chính xác trong validators.
+   */
+  guardianRequired: boolean
+  allergies: string
+  medicalHistory: string | null
+  legacyChiefComplaint: string | null
+  createdAt: Timestamp
+  updatedAt: Timestamp
+  createdBy: string
+}
+
+export interface PatientSnapshot {
+  fullName: string
+  dob: IsoDate
+  phone: string
+  gender: Gender
+  patientCode: string
+}
+
+/* ------------------------------------------------------------------ */
+/* Lượt khám                                                           */
+/* ------------------------------------------------------------------ */
+
+export type EncounterStatus = 'in_progress' | 'completed' | 'cancelled'
+
+/** Thị lực — luôn string; không parse thành số/ngày. */
+export interface VisualAcuity {
+  ucOd: string
+  ucOs: string
+  ccOd: string
+  ccOs: string
+  phOd: string
+  phOs: string
+}
+
+export interface IntraocularPressure {
+  od: number | null
+  os: number | null
+  method: string
+}
+
+export interface EyeFindings {
+  eyelids: string
+  conjunctiva: string
+  cornea: string
+  anteriorChamber: string
+  iris: string
+  pupil: string
+  lens: string
+  vitreous: string
+  fundus: string
+}
+
+export interface EncounterExam {
+  od: EyeFindings
+  os: EyeFindings
+}
+
+export interface Diagnosis {
+  code: string
+  name: string
+  eye: Eye
+}
+
+/** Document `encounters/{encounterId}`. */
+export interface Encounter {
+  encounterCode: string
+  legacyEncounterId: string | null
+  patientId: string
+  patientSnapshot: PatientSnapshot
+  appointmentId: string | null
+  visitDate: IsoDate
+  /** Thứ tự hàng đợi; dùng Date.now() khi tiếp nhận để không cần transaction. */
+  queueOrder: number
+  status: EncounterStatus
+  chiefComplaint: string
+  hpi: string
+  history: string
+  va: VisualAcuity
+  iop: IntraocularPressure
+  exam: EncounterExam
+  diagnoses: Diagnosis[]
+  doctorNote: string
+  followUpDate: IsoDate | null
+  hasRefraction: boolean
+  hasPrescription: boolean
+  createdBy: string
+  updatedBy: string
+  createdAt: Timestamp
+  updatedAt: Timestamp
+  completedAt: Timestamp | null
+}
+
+/* ------------------------------------------------------------------ */
+/* Khúc xạ                                                             */
+/* ------------------------------------------------------------------ */
+
+export interface RefractionEye {
+  sph: number | null
+  cyl: number | null
+  axis: number | null
+}
+
+export interface OldRefraction {
+  od: RefractionEye
+  os: RefractionEye
+  addOd: number | null
+  addOs: number | null
+  pd: number | null
+}
+
+export interface ObjectiveRefraction {
+  method: 'retinoscopy' | 'autorefractor' | 'other'
+  od: RefractionEye
+  os: RefractionEye
+}
+
+export interface FinalRefraction {
+  od: RefractionEye
+  os: RefractionEye
+  addOd: number | null
+  addOs: number | null
+  pdFar: number | null
+  pdNear: number | null
+  vaOd: string
+  vaOs: string
+}
+
+export type LensType =
+  | 'SV'
+  | 'Progressive'
+  | 'Bifocal'
+  | 'SV_Contact'
+  | 'Progressive_Contact'
+  | 'Ortho_K'
+  | 'Myopia_Control'
+  | 'Contact_Lens'
+
+/** Document `refractions/{encounterId}` — quan hệ 1-1 với encounter. */
+export interface Refraction {
+  encounterId: string
+  patientId: string
+  visitDate: IsoDate
+  oldRx: OldRefraction
+  objective: ObjectiveRefraction
+  finalRx: FinalRefraction
+  lensType: LensType
+  instructions: string
+  optometristUid: string
+  createdAt: Timestamp
+  updatedAt: Timestamp
+  updatedBy: string
+}
+
+/* ------------------------------------------------------------------ */
+/* Đơn thuốc / danh mục thuốc                                          */
+/* ------------------------------------------------------------------ */
+
+export interface PrescriptionItem {
+  medicineId: string
+  name: string
+  activeIngredient: string
+  eye: Eye
+  dosage: string
+  frequency: string
+  durationDays: number
+  quantity: number
+  unit: string
+  instruction: string
+}
+
+/** Document `prescriptions/{encounterId}` — items lưu nguyên mảng, ghi atomic. */
+export interface Prescription {
+  encounterId: string
+  patientId: string
+  visitDate: IsoDate
+  doctorUid: string
+  doctorName: string
+  items: PrescriptionItem[]
+  generalAdvice: string
+  createdAt: Timestamp
+  updatedAt: Timestamp
+  updatedBy: string
+}
+
+/** Document `medicines/{medicineId}`. */
+export interface Medicine {
+  name: string
+  nameNormalized: string
+  activeIngredient: string
+  unit: string
+  defaultDosage: string
+  defaultInstruction: string
+  active: boolean
+  updatedAt: Timestamp
+}
+
+/* ------------------------------------------------------------------ */
+/* Token tra cứu                                                       */
+/* ------------------------------------------------------------------ */
+
+export interface ShareTokenPatient {
+  patientCode: string
+  fullName: string
+  dob: IsoDate
+  gender: Gender
+}
+
+export interface ShareTokenHistoryItem {
+  visitDate: IsoDate
+  diagnoses: string[]
+  finalRx: FinalRefraction | null
+}
+
+/** Snapshot chỉ-đọc để bệnh nhân xem qua QR, không cần đăng nhập. */
+export interface ShareTokenPayload {
+  patient: ShareTokenPatient
+  encounter: {
+    encounterCode: string
+    visitDate: IsoDate
+    chiefComplaint: string
+    diagnoses: Diagnosis[]
+    finalRx: FinalRefraction | null
+    prescriptionItems: PrescriptionItem[]
+    doctorNote: string
+  }
+  /** Tối đa 20 lần khám gần nhất (quyết định QR xem kèm lịch sử tóm tắt). */
+  history: ShareTokenHistoryItem[]
+}
+
+/** Document `shareTokens/{tokenId}`; tokenId >= 32 ký tự base64url. */
+export interface ShareToken {
+  patientId: string
+  encounterId: string
+  expiresAt: Timestamp
+  revoked: boolean
+  createdAt: Timestamp
+  createdBy: string
+  payload: ShareTokenPayload
+}

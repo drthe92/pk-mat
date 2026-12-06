@@ -1,0 +1,443 @@
+import { readFileSync } from 'node:fs'
+import { afterAll, beforeAll, beforeEach, describe, it } from 'vitest'
+import {
+  assertFails,
+  assertSucceeds,
+  initializeTestEnvironment,
+  type RulesTestEnvironment,
+} from '@firebase/rules-unit-testing'
+import {
+  Timestamp,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  setDoc,
+  writeBatch,
+} from 'firebase/firestore'
+
+const PROJECT_ID = 'demo-pk-mat'
+const STAFF_UID = 'staff-doctor'
+const ANON_UID = 'anon-booker'
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+let testEnv: RulesTestEnvironment
+
+function emulatorTarget() {
+  const value = process.env.FIRESTORE_EMULATOR_HOST ?? '127.0.0.1:8080'
+  const [host, port] = value.split(':')
+  return { host: host || '127.0.0.1', port: Number(port) || 8080 }
+}
+
+function anonDb() {
+  return testEnv.authenticatedContext(ANON_UID).firestore()
+}
+
+function staffDb() {
+  return testEnv.authenticatedContext(STAFF_UID, { staff: true }).firestore()
+}
+
+function isoDate(offsetDays: number) {
+  return new Date(Date.now() + offsetDays * DAY_MS).toISOString().slice(0, 10)
+}
+
+const slotDate = isoDate(2)
+const slotTime = '18:00'
+const slotId = `${slotDate}_${slotTime}`
+
+function appointmentData(overrides: Record<string, unknown> = {}) {
+  return {
+    guestName: 'Nguyễn Văn A',
+    guestPhone: '0912345678',
+    dob: '1990-01-01',
+    scheduledDate: slotDate,
+    scheduledSlot: slotTime,
+    slotStartAt: Timestamp.fromMillis(Date.now() + 2 * DAY_MS),
+    note: '',
+    status: 'booked',
+    bookedByUid: ANON_UID,
+    patientId: null,
+    encounterId: null,
+    createdAt: Timestamp.now(),
+    updatedAt: Timestamp.now(),
+    ...overrides,
+  }
+}
+
+function counterData(
+  count: number,
+  lastApptId: string,
+  overrides: Record<string, unknown> = {},
+) {
+  return {
+    date: slotDate,
+    slotTime,
+    count,
+    lastApptId,
+    updatedAt: Timestamp.now(),
+    ...overrides,
+  }
+}
+
+function patientData(overrides: Record<string, unknown> = {}) {
+  return {
+    patientCode: 'CV-260601',
+    legacyPatientId: null,
+    fullName: 'Nguyễn Văn A',
+    fullNameNormalized: 'nguyen van a',
+    dob: '1990-01-01',
+    gender: 'M',
+    phone: '0912345678',
+    secondaryPhone: null,
+    nationalId: null,
+    address: null,
+    guardian: null,
+    guardianRequired: false,
+    allergies: '',
+    medicalHistory: null,
+    legacyChiefComplaint: null,
+    createdAt: Timestamp.now(),
+    updatedAt: Timestamp.now(),
+    createdBy: STAFF_UID,
+    ...overrides,
+  }
+}
+
+function encounterData(overrides: Record<string, unknown> = {}) {
+  return {
+    encounterCode: 'ENC-20261206-001',
+    legacyEncounterId: null,
+    patientId: 'patient-1',
+    patientSnapshot: {
+      fullName: 'Nguyễn Văn A',
+      dob: '1990-01-01',
+      phone: '0912345678',
+      gender: 'M',
+      patientCode: 'CV-260601',
+    },
+    appointmentId: null,
+    visitDate: isoDate(0),
+    queueOrder: 1,
+    status: 'in_progress',
+    chiefComplaint: '',
+    hpi: '',
+    history: '',
+    va: {
+      ucOd: '10/10',
+      ucOs: '10/10',
+      ccOd: '10/10',
+      ccOs: '10/10',
+      phOd: '',
+      phOs: '',
+    },
+    iop: { od: 16, os: 16, method: 'Tonopen' },
+    exam: {
+      od: {
+        eyelids: '',
+        conjunctiva: '',
+        cornea: '',
+        anteriorChamber: '',
+        iris: '',
+        pupil: '',
+        lens: '',
+        vitreous: '',
+        fundus: '',
+      },
+      os: {
+        eyelids: '',
+        conjunctiva: '',
+        cornea: '',
+        anteriorChamber: '',
+        iris: '',
+        pupil: '',
+        lens: '',
+        vitreous: '',
+        fundus: '',
+      },
+    },
+    diagnoses: [],
+    doctorNote: '',
+    followUpDate: null,
+    hasRefraction: false,
+    hasPrescription: false,
+    createdBy: STAFF_UID,
+    updatedBy: STAFF_UID,
+    createdAt: Timestamp.now(),
+    updatedAt: Timestamp.now(),
+    completedAt: null,
+    ...overrides,
+  }
+}
+
+function tokenData(overrides: Record<string, unknown> = {}) {
+  return {
+    patientId: 'patient-1',
+    encounterId: 'encounter-1',
+    expiresAt: Timestamp.fromMillis(Date.now() + 30 * DAY_MS),
+    revoked: false,
+    createdAt: Timestamp.now(),
+    createdBy: STAFF_UID,
+    payload: {
+      patient: {
+        patientCode: 'CV-260601',
+        fullName: 'Nguyễn Văn A',
+        dob: '1990-01-01',
+        gender: 'M',
+      },
+      encounter: {
+        encounterCode: 'ENC-20261206-001',
+        visitDate: isoDate(0),
+        chiefComplaint: '',
+        diagnoses: [],
+        finalRx: null,
+        prescriptionItems: [],
+        doctorNote: '',
+      },
+      history: [],
+    },
+    ...overrides,
+  }
+}
+
+beforeAll(async () => {
+  const { host, port } = emulatorTarget()
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules: readFileSync('firestore.rules', 'utf8'),
+      host,
+      port,
+    },
+  })
+})
+
+afterAll(async () => {
+  await testEnv.cleanup()
+})
+
+beforeEach(async () => {
+  await testEnv.clearFirestore()
+})
+
+describe('patients', () => {
+  it('chưa đăng nhập không đọc được patients (get và list)', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), 'patients', 'patient-1'), patientData())
+    })
+
+    const db = testEnv.unauthenticatedContext().firestore()
+    await assertFails(getDoc(doc(db, 'patients', 'patient-1')))
+    await assertFails(getDocs(collection(db, 'patients')))
+  })
+
+  it('staff (Custom Claim staff:true) đọc được patients', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), 'patients', 'patient-1'), patientData())
+    })
+
+    await assertSucceeds(getDoc(doc(staffDb(), 'patients', 'patient-1')))
+  })
+
+  it('staff không được xóa hồ sơ bệnh nhân', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), 'patients', 'patient-1'), patientData())
+    })
+
+    await assertFails(deleteDoc(doc(staffDb(), 'patients', 'patient-1')))
+  })
+
+  it('bắt buộc guardian khi guardianRequired = true', async () => {
+    const db = staffDb()
+
+    await assertFails(
+      setDoc(
+        doc(db, 'patients', 'child-no-guardian'),
+        patientData({ dob: '2024-01-01', guardianRequired: true, guardian: null }),
+      ),
+    )
+
+    await assertSucceeds(
+      setDoc(
+        doc(db, 'patients', 'child-with-guardian'),
+        patientData({
+          dob: '2024-01-01',
+          guardianRequired: true,
+          guardian: {
+            name: 'Nguyễn Thị B',
+            relation: 'Mẹ',
+            phone: '0987654321',
+          },
+        }),
+      ),
+    )
+  })
+})
+
+describe('appointments + slot_counters', () => {
+  it('anonymous đặt đúng lịch mình tạo: +1 counter, đọc lại được', async () => {
+    const appointmentId = 'appt-ok'
+    const db = anonDb()
+    const batch = writeBatch(db)
+    batch.set(
+      doc(db, 'appointments', appointmentId),
+      appointmentData({ bookedByUid: ANON_UID }),
+    )
+    batch.set(
+      doc(db, 'slot_counters', slotId),
+      counterData(1, appointmentId),
+    )
+
+    await assertSucceeds(batch.commit())
+    await assertSucceeds(getDoc(doc(anonDb(), 'appointments', appointmentId)))
+    await assertSucceeds(
+      getDoc(doc(testEnv.unauthenticatedContext().firestore(), 'slot_counters', slotId)),
+    )
+  })
+
+  it('anonymous không đọc được lịch của người khác', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), 'appointments', 'appt-other'),
+        appointmentData({ bookedByUid: 'another-anon' }),
+      )
+    })
+
+    await assertFails(getDoc(doc(anonDb(), 'appointments', 'appt-other')))
+  })
+
+  it('anonymous không list được appointments', async () => {
+    await assertFails(getDocs(collection(anonDb(), 'appointments')))
+  })
+
+  it('đặt slot vượt 3 bị chặn', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), 'slot_counters', slotId),
+        counterData(3, 'appt-old'),
+      )
+    })
+
+    const appointmentId = 'appt-fourth'
+    const db = anonDb()
+    const batch = writeBatch(db)
+    batch.set(
+      doc(db, 'appointments', appointmentId),
+      appointmentData({ bookedByUid: ANON_UID }),
+    )
+    batch.set(
+      doc(db, 'slot_counters', slotId),
+      counterData(4, appointmentId),
+    )
+
+    await assertFails(batch.commit())
+  })
+
+  it('đặt quá 7 ngày bị chặn', async () => {
+    const appointmentId = 'appt-too-far'
+    const db = anonDb()
+    const batch = writeBatch(db)
+    batch.set(
+      doc(db, 'appointments', appointmentId),
+      appointmentData({
+        bookedByUid: ANON_UID,
+        slotStartAt: Timestamp.fromMillis(Date.now() + 8 * DAY_MS),
+      }),
+    )
+    batch.set(
+      doc(db, 'slot_counters', slotId),
+      counterData(1, appointmentId),
+    )
+
+    await assertFails(batch.commit())
+  })
+})
+
+describe('shareTokens', () => {
+  it('anonymous không list được shareTokens', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), 'shareTokens', 'a'.repeat(43)),
+        tokenData(),
+      )
+    })
+
+    await assertFails(getDocs(collection(anonDb(), 'shareTokens')))
+  })
+
+  it('token còn hiệu lực get được', async () => {
+    const token = 'b'.repeat(43)
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), 'shareTokens', token), tokenData())
+    })
+
+    await assertSucceeds(
+      getDoc(doc(testEnv.unauthenticatedContext().firestore(), 'shareTokens', token)),
+    )
+  })
+
+  it('token hết hạn bị chặn', async () => {
+    const token = 'c'.repeat(43)
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), 'shareTokens', token),
+        tokenData({
+          expiresAt: Timestamp.fromMillis(Date.now() - DAY_MS),
+        }),
+      )
+    })
+
+    await assertFails(
+      getDoc(doc(testEnv.unauthenticatedContext().firestore(), 'shareTokens', token)),
+    )
+  })
+
+  it('token bị thu hồi bị chặn', async () => {
+    const token = 'd'.repeat(43)
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), 'shareTokens', token),
+        tokenData({ revoked: true }),
+      )
+    })
+
+    await assertFails(
+      getDoc(doc(testEnv.unauthenticatedContext().firestore(), 'shareTokens', token)),
+    )
+  })
+})
+
+describe('clinical records', () => {
+  it('VA phải là string', async () => {
+    const db = staffDb()
+
+    await assertFails(
+      setDoc(
+        doc(db, 'encounters', 'encounter-bad-va'),
+        encounterData({
+          va: {
+            ucOd: 10,
+            ucOs: '10/10',
+            ccOd: '10/10',
+            ccOs: '10/10',
+            phOd: '',
+            phOs: '',
+          },
+        }),
+      ),
+    )
+
+    await assertSucceeds(
+      setDoc(doc(db, 'encounters', 'encounter-good-va'), encounterData()),
+    )
+  })
+
+  it('chưa đăng nhập không list được encounters', async () => {
+    await assertFails(
+      getDocs(
+        collection(testEnv.unauthenticatedContext().firestore(), 'encounters'),
+      ),
+    )
+  })
+})

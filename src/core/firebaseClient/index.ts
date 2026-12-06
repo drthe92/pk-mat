@@ -1,0 +1,123 @@
+/**
+ * Khởi tạo Firebase client từ biến môi trường VITE_FIREBASE_*.
+ *
+ * Không hard-code config thật. Project đích `pk-matcauvong-emr` hiện CHƯA
+ * sẵn sàng; dev local dùng Firebase Emulator Suite (xem .env.example).
+ *
+ * App shell chỉ gọi initFirebaseClient() — không đọc/ghi Firestore.
+ */
+
+import { initializeApp, type FirebaseApp } from 'firebase/app'
+import {
+  connectAuthEmulator,
+  getAuth,
+  type Auth,
+} from 'firebase/auth'
+import {
+  connectFirestoreEmulator,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
+} from 'firebase/firestore'
+
+export interface FirebaseClient {
+  app: FirebaseApp
+  auth: Auth
+  db: Firestore
+}
+
+const env = import.meta.env
+const useEmulators = env.VITE_USE_EMULATORS === 'true'
+
+function connectionTarget(
+  value: string | undefined,
+  fallbackHost: string,
+  fallbackPort: number,
+): { host: string; port: number } {
+  const [host, port] = (value ?? '').split(':')
+  return {
+    host: host || fallbackHost,
+    port: Number(port) || fallbackPort,
+  }
+}
+
+let client: FirebaseClient | null = null
+let initialized = false
+
+export function isFirebaseConfigured(): boolean {
+  if (useEmulators) return true
+  return Boolean(
+    env.VITE_FIREBASE_API_KEY &&
+      env.VITE_FIREBASE_AUTH_DOMAIN &&
+      env.VITE_FIREBASE_PROJECT_ID &&
+      env.VITE_FIREBASE_APP_ID,
+  )
+}
+
+/**
+ * Khởi tạo một lần. Trả về null nếu chưa có config và không bật Emulator,
+ * để app shell vẫn render được (chỉ hiện cảnh báo).
+ */
+export function initFirebaseClient(): FirebaseClient | null {
+  if (initialized) return client
+  initialized = true
+
+  if (!isFirebaseConfigured()) {
+    console.warn(
+      '[firebaseClient] Thiếu VITE_FIREBASE_* và chưa bật Emulator — ' +
+        'app shell vẫn chạy nhưng mọi thao tác dữ liệu sẽ không hoạt động.',
+    )
+    return null
+  }
+
+  const app = initializeApp({
+    apiKey: env.VITE_FIREBASE_API_KEY || 'demo-api-key',
+    authDomain:
+      env.VITE_FIREBASE_AUTH_DOMAIN || 'localhost',
+    projectId: env.VITE_FIREBASE_PROJECT_ID || 'demo-pk-mat',
+    storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET,
+    messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+    appId: env.VITE_FIREBASE_APP_ID || 'demo-app-id',
+  })
+
+  const auth = getAuth(app)
+  const db = initializeFirestore(app, {
+    // Offline-tolerant (không local-first): cache bền, nhiều tab dùng chung.
+    localCache: persistentLocalCache({
+      tabManager: persistentMultipleTabManager(),
+    }),
+  })
+
+  if (env.DEV && useEmulators) {
+    const authTarget = connectionTarget(
+      env.VITE_FIREBASE_AUTH_EMULATOR_HOST,
+      '127.0.0.1',
+      9099,
+    )
+    const firestoreTarget = connectionTarget(
+      env.VITE_FIRESTORE_EMULATOR_HOST,
+      '127.0.0.1',
+      8080,
+    )
+
+    connectAuthEmulator(auth, `http://${authTarget.host}:${authTarget.port}`, {
+      disableWarnings: true,
+    })
+    connectFirestoreEmulator(db, firestoreTarget.host, firestoreTarget.port)
+  }
+
+  client = { app, auth, db }
+  return client
+}
+
+/** Dùng khi chắc chắn đã có config (repositories, guards...). */
+export function getFirebaseClient(): FirebaseClient {
+  const instance = client ?? initFirebaseClient()
+  if (!instance) {
+    throw new Error(
+      'Firebase chưa được cấu hình. Tạo .env.local từ .env.example hoặc bật Emulator.',
+    )
+  }
+  return instance
+}

@@ -1,0 +1,320 @@
+rules_version = '2';
+
+// PK Mắt Cầu Vồng — Firestore Rules Phase 1 (single-operator).
+// Quyền staff lấy từ Custom Claim `staff: true` (không đọc users/staff_users
+// trong Rules để tránh tốn read và tránh vòng lặp quyền).
+//
+// Ghi chú Phần B (thắng Phần A):
+// - Bộ đếm slot là `slot_counters/{YYYY-MM-DD_HHmm}`, không phải
+//   `slotAvailability/{date}`.
+// - Encounter rút gọn vòng đời in_progress -> completed / cancelled.
+// - Không có auditLogs ở Phase 1.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    /* ----------------------------- helpers ----------------------------- */
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isStaff() {
+      return signedIn() && request.auth.token.staff == true;
+    }
+
+    function isNonEmptyString(value, maxLen) {
+      return value is string && value.size() > 0 && value.size() <= maxLen;
+    }
+
+    function isIsoDate(value) {
+      return value is string && value.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isSlotTime(value) {
+      return value is string && value.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$');
+    }
+
+    function isPhone(value) {
+      return value is string && value.matches('^0[0-9]{9}$');
+    }
+
+    function slotCounterPath(slotId) {
+      return /databases/$(database)/documents/slot_counters/$(slotId);
+    }
+
+    function appointmentPath(appointmentId) {
+      return /databases/$(database)/documents/appointments/$(appointmentId);
+    }
+
+    function overridePath(date) {
+      return /databases/$(database)/documents/schedule_overrides/$(date);
+    }
+
+    // Thị lực luôn là string, tối đa 20 ký tự. Không parse thành số/ngày.
+    function isVaValue(value) {
+      return value is string && value.size() <= 20;
+    }
+
+    function validVa(va) {
+      return va is map
+        && isVaValue(va.ucOd) && isVaValue(va.ucOs)
+        && isVaValue(va.ccOd) && isVaValue(va.ccOs)
+        && isVaValue(va.phOd) && isVaValue(va.phOs);
+    }
+
+    function validGuardian(guardian) {
+      return guardian is map
+        && isNonEmptyString(guardian.name, 120)
+        && isNonEmptyString(guardian.relation, 60)
+        && isPhone(guardian.phone);
+    }
+
+    function validPatient(data) {
+      return isNonEmptyString(data.patientCode, 40)
+        && isNonEmptyString(data.fullName, 120)
+        && isNonEmptyString(data.fullNameNormalized, 120)
+        && isIsoDate(data.dob)
+        && data.gender in ['M', 'F', 'O']
+        && isPhone(data.phone)
+        && data.guardianRequired is bool
+        // Trẻ < 72 tháng: validator đặt guardianRequired = true, Rules bắt buộc
+        // có guardian hợp lệ. Rules không tự tính tháng từ chuỗi ISO.
+        && (data.guardianRequired == false
+            || (data.guardian is map && validGuardian(data.guardian)))
+        && (data.guardian == null || validGuardian(data.guardian))
+        && (data.secondaryPhone == null || isPhone(data.secondaryPhone))
+        && (data.nationalId == null || data.nationalId is string)
+        && (data.address == null || data.address is string)
+        && (data.medicalHistory == null || data.medicalHistory is string)
+        && (data.legacyPatientId == null || data.legacyPatientId is string);
+    }
+
+    function validEyeRx(eye) {
+      return eye is map
+        && (eye.sph == null || eye.sph is number)
+        && (eye.cyl == null || eye.cyl is number)
+        && (eye.axis == null
+            || (eye.axis is number && eye.axis >= 0 && eye.axis <= 180));
+    }
+
+    function validOldRx(rx) {
+      return rx is map && validEyeRx(rx.od) && validEyeRx(rx.os);
+    }
+
+    function validFinalRx(rx) {
+      return rx is map
+        && validEyeRx(rx.od) && validEyeRx(rx.os)
+        && isVaValue(rx.vaOd) && isVaValue(rx.vaOs);
+    }
+
+    function validEncounter(data) {
+      return data.patientId is string
+        && data.patientSnapshot is map
+        && isNonEmptyString(data.patientSnapshot.fullName, 120)
+        && isIsoDate(data.visitDate)
+        && data.status in ['in_progress', 'completed', 'cancelled']
+        && validVa(data.va)
+        && data.diagnoses is list
+        && data.hasRefraction is bool
+        && data.hasPrescription is bool;
+    }
+
+    function validSlotDoc(slotId) {
+      return request.resource.data.date is string
+        && request.resource.data.slotTime is string
+        && slotId == request.resource.data.date + '_'
+          + request.resource.data.slotTime
+        && request.resource.data.lastApptId is string
+        && request.resource.data.lastApptId.size() >= 1;
+    }
+
+    function newAppointmentMatches() {
+      return !exists(appointmentPath(request.resource.data.lastApptId))
+        && getAfter(
+            appointmentPath(request.resource.data.lastApptId)
+          ).data.bookedByUid == request.auth.uid
+        && getAfter(
+            appointmentPath(request.resource.data.lastApptId)
+          ).data.scheduledDate == request.resource.data.date
+        && getAfter(
+            appointmentPath(request.resource.data.lastApptId)
+          ).data.scheduledSlot == request.resource.data.slotTime;
+    }
+
+    /* -------------------------- clinic config -------------------------- */
+
+    match /clinic_config/{configId} {
+      allow get: if true;
+      allow list: if false;
+      allow write: if isStaff();
+    }
+
+    match /schedule_overrides/{date} {
+      allow get: if true;
+      allow list: if isStaff();
+      allow create, update: if isStaff()
+        && isIsoDate(date)
+        && request.resource.data.isClosed is bool
+        && request.resource.data.closedSlots is list;
+      allow delete: if isStaff();
+    }
+
+    match /staff_users/{uid} {
+      allow get, list: if isStaff();
+      allow write: if false; // Custom Claim do Admin SDK/CLI quản lý
+    }
+
+    /* ---------------------------- patients ----------------------------- */
+
+    match /patients/{patientId} {
+      allow get, list: if isStaff();
+      allow create, update: if isStaff() && validPatient(request.resource.data);
+      allow delete: if false; // soft-archive, không xóa hồ sơ
+    }
+
+    /* --------------------------- appointments -------------------------- */
+
+    function slotIsOpen(date, slot) {
+      return !exists(overridePath(date))
+        || (get(overridePath(date)).data.isClosed == false
+            && !(slot in get(overridePath(date)).data.closedSlots));
+    }
+
+    // Request đặt lịch chỉ hợp lệ khi counter sau ghi trỏ đúng appointment này
+    // và chưa vượt 3. Counter rule bên dưới kiểm tra mức tăng +1.
+    function bookingCounterLinked(appointmentId) {
+      return getAfter(
+          slotCounterPath(
+            request.resource.data.scheduledDate + '_'
+              + request.resource.data.scheduledSlot
+          )
+        ).data.lastApptId == appointmentId
+        && getAfter(
+          slotCounterPath(
+            request.resource.data.scheduledDate + '_'
+              + request.resource.data.scheduledSlot
+          )
+        ).data.count <= 3;
+    }
+
+    match /appointments/{appointmentId} {
+      allow get: if isStaff()
+        || (signedIn() && resource.data.bookedByUid == request.auth.uid);
+      allow list: if isStaff();
+
+      allow create: if signedIn()
+        && request.resource.data.bookedByUid == request.auth.uid
+        && request.resource.data.status == 'booked'
+        && request.resource.data.patientId == null
+        && request.resource.data.encounterId == null
+        && isNonEmptyString(request.resource.data.guestName, 120)
+        && isPhone(request.resource.data.guestPhone)
+        && isIsoDate(request.resource.data.scheduledDate)
+        && isSlotTime(request.resource.data.scheduledSlot)
+        && request.resource.data.slotStartAt is timestamp
+        && request.resource.data.slotStartAt > request.time
+        && request.resource.data.slotStartAt
+            <= request.time + duration.value(7, 'd')
+        && slotIsOpen(
+            request.resource.data.scheduledDate,
+            request.resource.data.scheduledSlot
+          )
+        && bookingCounterLinked(appointmentId);
+
+      // Phase 1: nhân viên hủy/đổi trạng thái. Khách tự hủy sẽ bổ sung cùng
+      // rule giảm counter trong transaction ở bước nghiệp vụ.
+      allow update: if isStaff();
+      allow delete: if false;
+    }
+
+    /* -------------------------- slot counters -------------------------- */
+
+    match /slot_counters/{slotId} {
+      allow get: if true;
+      allow list: if isStaff();
+
+      allow create: if isStaff()
+        || (signedIn()
+            && validSlotDoc(slotId)
+            && request.resource.data.count == 1
+            && slotIsOpen(
+                request.resource.data.date,
+                request.resource.data.slotTime
+              )
+            && newAppointmentMatches());
+
+      allow update: if isStaff()
+        || (signedIn()
+            && validSlotDoc(slotId)
+            && request.resource.data.date == resource.data.date
+            && request.resource.data.slotTime == resource.data.slotTime
+            && request.resource.data.count == resource.data.count + 1
+            && request.resource.data.count <= 3
+            && request.resource.data.diff(resource.data).affectedKeys()
+                .hasOnly(['count', 'lastApptId', 'updatedAt'])
+            && newAppointmentMatches());
+
+      allow delete: if false;
+    }
+
+    /* ---------------------- clinical records --------------------------- */
+
+    match /encounters/{encounterId} {
+      allow get, list: if isStaff();
+      allow create, update: if isStaff()
+        && validEncounter(request.resource.data);
+      allow delete: if false;
+    }
+
+    match /refractions/{encounterId} {
+      allow get, list: if isStaff();
+      allow create, update: if isStaff()
+        && request.resource.data.encounterId == encounterId
+        && request.resource.data.lensType in [
+          'SV', 'Progressive', 'Bifocal', 'SV_Contact',
+          'Progressive_Contact', 'Ortho_K', 'Myopia_Control', 'Contact_Lens'
+        ]
+        && validOldRx(request.resource.data.oldRx)
+        && validFinalRx(request.resource.data.finalRx);
+      allow delete: if false;
+    }
+
+    match /prescriptions/{encounterId} {
+      allow get, list: if isStaff();
+      allow create, update: if isStaff()
+        && request.resource.data.encounterId == encounterId
+        && request.resource.data.items is list;
+      allow delete: if false;
+    }
+
+    match /medicines/{medicineId} {
+      allow get, list: if isStaff();
+      allow create, update: if isStaff()
+        && isNonEmptyString(request.resource.data.name, 200)
+        && request.resource.data.active is bool;
+      allow delete: if false; // dùng active = false
+    }
+
+    /* --------------------------- share tokens -------------------------- */
+
+    match /shareTokens/{tokenId} {
+      // Bệnh nhân không đăng nhập: chỉ get đúng token còn hiệu lực.
+      allow get: if isStaff()
+        || (resource.data.revoked == false
+            && resource.data.expiresAt > request.time);
+
+      // Tuyệt đối không cho anonymous list để vét token.
+      allow list: if isStaff();
+
+      allow create: if isStaff()
+        && tokenId.matches('^[A-Za-z0-9_-]{32,}$')
+        && request.resource.data.revoked == false
+        && request.resource.data.expiresAt is timestamp
+        && request.resource.data.expiresAt > request.time;
+
+      allow update: if isStaff();
+      allow delete: if false; // token hết hạn dọn bằng Admin SDK trên dell5468
+    }
+  }
+}
