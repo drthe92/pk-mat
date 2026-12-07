@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-07 05:45 UTC (pk-deploy-002d)
+Cập nhật: 2026-12-07 06:04 UTC (pk-deploy-003)
 
 ## Đã xong
 
@@ -500,6 +500,24 @@ Cập nhật: 2026-12-07 05:45 UTC (pk-deploy-002d)
   - Dọn: `rm` key service account (`ls` xác nhận không còn), xóa script tạm
     trong `/tmp`, `unset GOOGLE_APPLICATION_CREDENTIALS`.
 
+- **pk-deploy-003 (2026-12-07 06:04 UTC):** tạo đủ 11 composite index qua
+  Firestore Admin API + sửa dependency cho `npm ci` sạch trên Node 20.
+  - IAM index đã lan truyền: POST `collectionGroups/{cg}/indexes` cho **11/11**
+    index đều **200 ngay lần 1** (0 lần 403, 0 retry). Poll tới **11/11 READY**
+    lúc **05:59 UTC** (tạo 05:53, khoảng 6 phút): appointments ×3, encounters ×2,
+    share_tokens ×2, patients/refractions/prescriptions/medicines mỗi collection 1.
+  - Kiểm chứng tổng: release `cloud.firestore` → ruleset
+    `9993d606-407f-4b76-8cb7-7a3152035de5` (khớp từng byte, 21.495 byte);
+    `getUser` UID `Bdrzazsf5yPNxgPNAYs5ClwgqHo2` claim
+    `{staff:true, role:"owner"}`; `staff_users/{uid}` + `clinic_config/schedule`
+    còn nguyên.
+  - Dep: thêm `@google-cloud/firestore@^9.4.1` vào devDependencies;
+    `rm -rf node_modules && npm ci` sạch trên Node 20 (chỉ EBADENGINE warning vì
+    package khai `node >=22`), `node_modules/@google-cloud/firestore` = 9.4.1.
+    lint/typecheck/build 0 lỗi; unit **144/144**; Rules **66/66** (JRE Temurin 21
+    portable ở `/tmp/opencode`, cổng 18080).
+  - Key service account (bản container) đã `rm`; `ls` xác nhận không còn.
+
 ## Chưa xong
 
 - Dell5468 không có Java hệ thống; Rules test chạy được bằng JRE Temurin 21
@@ -517,10 +535,9 @@ Cập nhật: 2026-12-07 05:45 UTC (pk-deploy-002d)
   billing, nên chưa chạy staging/production.
 
 - **pk-deploy-002c/002d:** `firestore.rules` **đã lên production** (002d, qua
-  Rules API). `firestore.indexes.json` (11 composite index) **vẫn chưa** — Firestore
-  Admin API trả 403 PERMISSION_DENIED khi tạo index; cần cấp quyền tạo index
-  hoặc deploy bằng danh tính khác. Auth user + claim + `staff_users` +
-  `clinic_config/schedule` đã có thật.
+  Rules API). `firestore.indexes.json` (11 composite index) **đã tạo xong** ở
+  pk-deploy-003 — 11/11 READY lúc 2026-12-07 05:59 UTC. Auth user + claim +
+  `staff_users` + `clinic_config/schedule` đã có thật.
 
 
 ## Bước tiếp theo
@@ -546,13 +563,9 @@ Cập nhật: 2026-12-07 05:45 UTC (pk-deploy-002d)
 
 ## Cần quyết
 
-- pk-deploy-002d: Rules đã deploy xong. Còn **indexes**: Firestore Admin API
-  trả `403 PERMISSION_DENIED` khi tạo composite index bằng
-  `firebase-adminsdk-fbsvc` (thiếu `datastore.indexes.create`). Chọn: (a) cấp
-  role có quyền index (vd `roles/datastore.indexAdmin` hoặc Editor) cho SA đó
-  rồi chạy lại API/`firebase deploy --only firestore:indexes`; (b) deploy bằng
-  danh tính người dùng có quyền; (c) tạo 11 index qua Firebase Console. Cần
-  chốt để hoàn tất.
+- pk-deploy-003: **đã giải quyết** câu index của 002d — IAM (Cloud Datastore
+  Index Admin) lan truyền xong, 11/11 index READY qua Firestore Admin API; không
+  cần Console hay danh tính khác. Deploy production không còn câu mở.
 
 - migrate-002 (chốt user 6/12) đã giải quyết 3 câu cũ: (1) giữ đủ **7 doc**
   khúc xạ theo từng dòng nguồn; (3) ghép appointment theo tên không dấu + SĐT
