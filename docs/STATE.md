@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-06 23:20 UTC (pk-deploy-001/002)
+Cập nhật: 2026-12-07 05:32 UTC (pk-deploy-002c)
 
 ## Đã xong
 
@@ -453,6 +453,28 @@ Cập nhật: 2026-12-06 23:20 UTC (pk-deploy-001/002)
   - Kiểm chứng: lint/typecheck/build 0 lỗi, unit 144/144 pass, `dist/` có
     CNAME/index.html/assets; Rules chờ CI (máy không có Java).
 
+- **pk-deploy-002c (2026-12-07 05:32 UTC):** staff production thật + seed thật
+  (dùng service account key tạm, đã xóa ngay sau khi chạy).
+  - Tạo user Auth `thengohuu@gmail.com` (displayName "Ngô Hữu Thế") bằng Admin
+    SDK → UID **Bdrzazsf5yPNxgPNAYs5ClwgqHo2**. Mật khẩu chỉ truyền qua biến môi
+    trường lúc tạo, KHÔNG ghi vào repo/log/STATE.
+  - `scripts/seed-staff.mjs` chạy thật: claim `{staff:true, role:"owner"}` OK;
+    ghi `staff_users/{uid}` (email, displayName, role owner, active true,
+    createdAt/updatedAt); seed lần đầu `clinic_config/schedule` đủ 7 khoá thứ
+    (T2–T6 18:00–20:30; T7–CN 08:00–10:30 & 14:00–16:30), `clinicInfo` chuẩn.
+  - Kiểm chứng Admin SDK: `getUser` trả claim đúng; đọc lại 2 doc thấy đủ dữ
+    liệu. Key service account đã `rm`; `ls` xác nhận không còn.
+  - **Rules + Indexes CHƯA deploy được:** `firebase deploy --only
+    firestore:rules,firestore:indexes` dừng ở bước bật API với
+    `403 Permission denied to get service [firestore.googleapis.com]` (service
+    account `firebase-adminsdk` thiếu quyền `serviceusage.services.get`).
+    Không đổi sang cách khác theo yêu cầu.
+  - Môi trường: `NODE_ENV=production` khiến `npm ci` bỏ devDependencies (mất
+    `firebase-admin`) → phải `NODE_ENV=development npm ci --include=dev`.
+    `firebase-admin@14` khai `@google-cloud/firestore@9` là optional với engine
+    Node ≥22 nên npm bỏ qua trên Node 20 → cài trực tiếp package đó vào
+    `node_modules` (không sửa `package.json`/lock).
+
 ## Chưa xong
 
 - Dell5468 không có Java hệ thống; Rules test chạy được bằng JRE Temurin 21
@@ -468,6 +490,13 @@ Cập nhật: 2026-12-06 23:20 UTC (pk-deploy-001/002)
   theo tên+SĐT); **chưa ghi thật** (chờ duyệt báo cáo + chốt Rules doc id).
 - Project `pk-matcauvong-emr` đã tạo nhưng chưa có web app / Firestore DB /
   billing, nên chưa chạy staging/production.
+
+- **pk-deploy-002c:** `firestore.rules` + `firestore.indexes.json` **chưa lên
+  production** — `firebase deploy` bị 403 ở bước `serviceusage.services.get`
+  với service account `firebase-adminsdk-fbsvc`. Cần chạy deploy bằng tài khoản
+  có quyền Service Usage Viewer/Editor (hoặc bật sẵn API rồi deploy lại). Auth
+  user + claim + `staff_users` + `clinic_config/schedule` đã có thật.
+
 
 ## Bước tiếp theo
 
@@ -491,6 +520,12 @@ Cập nhật: 2026-12-06 23:20 UTC (pk-deploy-001/002)
   Google Sign-In → Email/Password thuần và ghi ONLINE-ONLY thay offline-tolerant.
 
 ## Cần quyết
+
+- pk-deploy-002c: Rules/Indexes chưa deploy được (403 Service Usage từ
+  `firebase-adminsdk`). Chọn: (a) cấp thêm role `roles/serviceusage.serviceUsageViewer`
+  (hoặc Editor) cho SA đó rồi chạy lại lệnh deploy; (b) deploy bằng một danh
+  tính có quyền; (c) bỏ qua và deploy qua Console. Cần chốt để lần sau chạy 1
+  lệnh là xong.
 
 - migrate-002 (chốt user 6/12) đã giải quyết 3 câu cũ: (1) giữ đủ **7 doc**
   khúc xạ theo từng dòng nguồn; (3) ghép appointment theo tên không dấu + SĐT
