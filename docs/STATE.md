@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-07 05:32 UTC (pk-deploy-002c)
+Cập nhật: 2026-12-07 05:45 UTC (pk-deploy-002d)
 
 ## Đã xong
 
@@ -475,6 +475,31 @@ Cập nhật: 2026-12-07 05:32 UTC (pk-deploy-002c)
     Node ≥22 nên npm bỏ qua trên Node 20 → cài trực tiếp package đó vào
     `node_modules` (không sửa `package.json`/lock).
 
+- **pk-deploy-002d (2026-12-07 05:45 UTC):** deploy Rules bằng REST API trực
+  tiếp (bỏ qua `firebase deploy`/bước Service Usage), dùng access token của
+  service account (key tạm ngoài repo, xóa ngay sau task).
+  - Lấy token bằng `firebase-admin` `credential.getAccessToken()` rồi gọi thẳng
+    `firebaserules.googleapis.com` bằng `fetch`.
+  - **Rules: XONG.** POST `projects/pk-matcauvong-emr/rulesets` →
+    `projects/pk-matcauvong-emr/rulesets/9993d606-407f-4b76-8cb7-7a3152035de5`;
+    PATCH release `cloud.firestore` (body `UpdateReleaseRequest` bọc
+    `{release, updateMask:"rulesetName"}`) → 200. GET release trỏ đúng ruleset
+    vừa tạo; GET ruleset khớp **từng byte** với `firestore.rules` trong repo
+    (21.495 byte, 532 dòng kể cả dòng cuối).
+  - **Indexes: CHƯA deploy được.** POST
+    `firestore.googleapis.com/v1/.../collectionGroups/{cg}/indexes` cho cả 11
+    index đều **403 PERMISSION_DENIED** ("The caller does not have permission");
+    đây là thiếu quyền tạo composite index (dạng `datastore.indexes.create`)
+    của `firebase-adminsdk-fbsvc`, không phải lỗi body. GET database/indexes
+    vẫn 200 (chỉ đọc được). Theo yêu cầu: không cấp thêm role IAM, không chạy
+    lại `firebase deploy`, không dùng gcloud/`login:ci`.
+  - Kiểm chứng sau deploy: `getUser` UID `Bdrzazsf5yPNxgPNAYs5ClwgqHo2` vẫn
+    claim `{staff:true, role:"owner"}`; đọc lại `staff_users/{uid}` (role owner,
+    active true) và `clinic_config/schedule` (đủ 7 khoá thứ +
+    `allowedSlotsByWeekday` + `clinicInfo`) — còn nguyên.
+  - Dọn: `rm` key service account (`ls` xác nhận không còn), xóa script tạm
+    trong `/tmp`, `unset GOOGLE_APPLICATION_CREDENTIALS`.
+
 ## Chưa xong
 
 - Dell5468 không có Java hệ thống; Rules test chạy được bằng JRE Temurin 21
@@ -491,11 +516,11 @@ Cập nhật: 2026-12-07 05:32 UTC (pk-deploy-002c)
 - Project `pk-matcauvong-emr` đã tạo nhưng chưa có web app / Firestore DB /
   billing, nên chưa chạy staging/production.
 
-- **pk-deploy-002c:** `firestore.rules` + `firestore.indexes.json` **chưa lên
-  production** — `firebase deploy` bị 403 ở bước `serviceusage.services.get`
-  với service account `firebase-adminsdk-fbsvc`. Cần chạy deploy bằng tài khoản
-  có quyền Service Usage Viewer/Editor (hoặc bật sẵn API rồi deploy lại). Auth
-  user + claim + `staff_users` + `clinic_config/schedule` đã có thật.
+- **pk-deploy-002c/002d:** `firestore.rules` **đã lên production** (002d, qua
+  Rules API). `firestore.indexes.json` (11 composite index) **vẫn chưa** — Firestore
+  Admin API trả 403 PERMISSION_DENIED khi tạo index; cần cấp quyền tạo index
+  hoặc deploy bằng danh tính khác. Auth user + claim + `staff_users` +
+  `clinic_config/schedule` đã có thật.
 
 
 ## Bước tiếp theo
@@ -521,11 +546,13 @@ Cập nhật: 2026-12-07 05:32 UTC (pk-deploy-002c)
 
 ## Cần quyết
 
-- pk-deploy-002c: Rules/Indexes chưa deploy được (403 Service Usage từ
-  `firebase-adminsdk`). Chọn: (a) cấp thêm role `roles/serviceusage.serviceUsageViewer`
-  (hoặc Editor) cho SA đó rồi chạy lại lệnh deploy; (b) deploy bằng một danh
-  tính có quyền; (c) bỏ qua và deploy qua Console. Cần chốt để lần sau chạy 1
-  lệnh là xong.
+- pk-deploy-002d: Rules đã deploy xong. Còn **indexes**: Firestore Admin API
+  trả `403 PERMISSION_DENIED` khi tạo composite index bằng
+  `firebase-adminsdk-fbsvc` (thiếu `datastore.indexes.create`). Chọn: (a) cấp
+  role có quyền index (vd `roles/datastore.indexAdmin` hoặc Editor) cho SA đó
+  rồi chạy lại API/`firebase deploy --only firestore:indexes`; (b) deploy bằng
+  danh tính người dùng có quyền; (c) tạo 11 index qua Firebase Console. Cần
+  chốt để hoàn tất.
 
 - migrate-002 (chốt user 6/12) đã giải quyết 3 câu cũ: (1) giữ đủ **7 doc**
   khúc xạ theo từng dòng nguồn; (3) ghép appointment theo tên không dấu + SĐT
