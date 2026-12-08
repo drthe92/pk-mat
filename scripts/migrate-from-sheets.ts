@@ -23,6 +23,12 @@
  * - Batch write tối đa 500 op/batch, đúng mapping của dry-run.
  * - KHÔNG tạo share_tokens, KHÔNG chạm staff_users/clinic_config/hệ cũ.
  *
+ * migrate-004 (quyết định 7A, user duyệt 8/12/2026):
+ * - Thuốc import thẳng kèm `needsReview: true` (đủ 61/61) và
+ *   `legacyRawUsage` = câu Default_Usage GỐC, giữ nguyên văn. Nguồn trống thì
+ *   ghi `''` (field kiểu string, không null) để giữ đúng kiểu field đã định.
+ * - Không tự đoán liều; rà soát thuốc trên app sau khi import.
+ *
  * ⚠️ BẮT BUỘC: mọi lần chạy migrate (dry-run LẪN --write) phải đặt
  *    TZ=Asia/Ho_Chi_Minh. recoverVa đọc getUTCDate/getUTCMonth trên Date do
  *    SheetJS parse theo giờ LOCAL, nên TZ khác sẽ đổi plan/fingerprint.
@@ -932,6 +938,8 @@ function buildMedicines(
         defaultDosage: split.dosage,
         defaultFrequency: split.frequency,
         defaultInstruction: split.instruction,
+        needsReview,
+        legacyRawUsage: cellText(rawUsage),
         active: true,
         updatedAt: asOfTs,
       },
