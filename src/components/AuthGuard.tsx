@@ -7,6 +7,7 @@ import {
   signOut,
 } from 'firebase/auth'
 import { getFirebaseClient, isFirebaseConfigured } from '../core/firebaseClient'
+import { useShortcutAuth, useShortcuts } from '../core/shortcuts'
 
 const IDLE_TIMEOUT_MS = 30 * 60 * 1000
 const MIN_STAFF_PASSWORD = 16
@@ -155,6 +156,24 @@ export function AuthGuard({ children }: AuthGuardProps) {
     typeof navigator === 'undefined' ? true : navigator.onLine,
   )
   const mountedRef = useRef(true)
+  const setShortcutAuth = useShortcutAuth()
+
+  // Báo trạng thái phiên cho ShortcutProvider: khóa/chưa đăng nhập thì mọi phím
+  // tắt trả null. Không thay đổi logic auto-lock 30 phút bên dưới.
+  useEffect(() => {
+    setShortcutAuth({
+      signedIn: state === 'signedIn',
+      locked: state === 'signedIn' && locked,
+    })
+  }, [setShortcutAuth, state, locked])
+
+  useEffect(() => {
+    return () => setShortcutAuth({ signedIn: false, locked: false })
+  }, [setShortcutAuth])
+
+  useShortcuts('global', {
+    'global.lock': () => setLocked(true),
+  })
 
   useEffect(() => {
     mountedRef.current = true
@@ -437,13 +456,22 @@ export function AuthGuard({ children }: AuthGuardProps) {
         <span>
           Phiên staff đang mở · tự khóa màn hình sau 30 phút không thao tác
         </span>
-        <button
-          type="button"
-          onClick={() => void handleSignOut()}
-          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 transition hover:bg-slate-50"
-        >
-          Đăng xuất
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setLocked(true)}
+            className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 font-medium text-amber-800 transition hover:bg-amber-100"
+          >
+            Khóa màn hình
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleSignOut()}
+            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 transition hover:bg-slate-50"
+          >
+            Đăng xuất
+          </button>
+        </div>
       </div>
       <div hidden={locked}>{children}</div>
     </div>
