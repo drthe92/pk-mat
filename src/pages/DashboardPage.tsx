@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Link } from 'react-router'
+import { Link, useNavigate } from 'react-router'
+import { KbdHint } from '../components/KbdHint'
+import { useToast } from '../components/toast-context'
+import { useShortcuts } from '../core/shortcuts'
 import {
   ClinicError,
   createShareLinkForEncounter,
@@ -15,6 +18,9 @@ import { buildLookupUrl } from '../core/printEngine'
 import { currentUserIsStaff } from '../core/auth/staffClaim'
 
 const THIRTY_MINUTES_MS = 30 * 60 * 1000
+
+const COMBO_NEW_VISIT = { code: 'KeyN', alt: true } as const
+const COMBO_REFRESH = { code: 'KeyR', alt: true } as const
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof ClinicError ? error.message : fallback
@@ -155,6 +161,8 @@ function QuickShareButton({
 }
 
 export function DashboardPage() {
+  const navigate = useNavigate()
+  const { showToast } = useToast()
   const [online, setOnline] = useState(() =>
     typeof navigator === 'undefined' ? true : navigator.onLine,
   )
@@ -259,6 +267,25 @@ export function DashboardPage() {
     return () => window.clearTimeout(timer)
   }, [loadAppointments, loadCompleted])
 
+  useShortcuts('dashboard', {
+    'dashboard.new': () => {
+      navigate('/clinic/new')
+    },
+    'dashboard.focusNew': () => {
+      navigate('/clinic/new', { state: { focusSearchPhone: true } })
+    },
+    'dashboard.openFirst': () => {
+      const first = queue[0]
+      if (!first) return
+      navigate(`/clinic/${first.id}`)
+    },
+    'dashboard.refresh': () => {
+      loadAppointments()
+      loadCompleted()
+      showToast('Đã tải lại lịch hẹn và ca hoàn tất.', 'info')
+    },
+  })
+
   async function handleNoShow(appointmentId: string) {
     if (
       typeof window !== 'undefined' &&
@@ -302,9 +329,12 @@ export function DashboardPage() {
           <ConnectionBadge online={online} />
           <Link
             to="/clinic/new"
-            className="rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800"
+            title="Tiếp nhận trực tiếp (Alt+N)"
+            aria-keyshortcuts="Alt+N"
+            className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800"
           >
             + Tiếp nhận trực tiếp (Walk-in)
+            <KbdHint combo={COMBO_NEW_VISIT} />
           </Link>
         </div>
       </div>
@@ -355,9 +385,12 @@ export function DashboardPage() {
             type="button"
             onClick={loadAppointments}
             disabled={apptLoading}
-            className="text-xs font-medium text-teal-700 hover:underline disabled:text-slate-400"
+            title="Tải lại lịch hẹn (Alt+R)"
+            aria-keyshortcuts="Alt+R"
+            className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:underline disabled:text-slate-400"
           >
             Tải lại
+            <KbdHint combo={COMBO_REFRESH} />
           </button>
         </div>
 
@@ -500,9 +533,12 @@ export function DashboardPage() {
               type="button"
               onClick={loadCompleted}
               disabled={completedLoading}
-              className="text-xs font-medium text-teal-700 hover:underline disabled:text-slate-400"
+              title="Tải lại lượt khám đã hoàn tất (Alt+R)"
+              aria-keyshortcuts="Alt+R"
+              className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:underline disabled:text-slate-400"
             >
               Tải lại
+              <KbdHint combo={COMBO_REFRESH} />
             </button>
           </div>
 

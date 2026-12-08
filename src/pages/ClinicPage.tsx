@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { KbdHint } from '../components/KbdHint'
 import { useToast } from '../components/toast-context'
 import { useShortcutModal, useShortcuts } from '../core/shortcuts'
@@ -720,6 +720,10 @@ const COMBO_ADD_MEDICATION = { code: 'KeyM', alt: true } as const
 const COMBO_OLD_RX = { code: 'KeyT', alt: true } as const
 const COMBO_HISTORY = { code: 'KeyH', alt: true } as const
 
+const COMBO_RECEPTION_FOCUS_PHONE = { code: 'F2' } as const
+const COMBO_RECEPTION_NEW_PATIENT = { code: 'KeyN', alt: true } as const
+const COMBO_RECEPTION_SUBMIT = { code: 'Enter', ctrl: true } as const
+
 function prismText(power: string, base: PrismBase | ''): string {
   const parsed = parseNumberInput(power)
   if (parsed === null || base === '') return '—'
@@ -805,6 +809,10 @@ function ReceptionView({
   initialName,
 }: ReceptionProps) {
   const navigate = useNavigate()
+  const location = useLocation()
+  const { showToast } = useToast()
+  const newPatientFormRef = useRef<HTMLFormElement>(null)
+  const [newPatientFocusTick, setNewPatientFocusTick] = useState(0)
   const [phone, setPhone] = useState(initialPhone)
   const [results, setResults] = useState<PatientWithId[] | null>(null)
   const [lastVisits, setLastVisits] = useState<Record<string, string | null>>({})
@@ -846,6 +854,30 @@ function ReceptionView({
       window.removeEventListener('offline', goOffline)
     }
   }, [])
+
+  // F2 từ Dashboard chuyển sang đây kèm state focusSearchPhone.
+  useEffect(() => {
+    const state = location.state as { focusSearchPhone?: boolean } | null
+    if (!state?.focusSearchPhone) return
+    const input = document.getElementById('search-phone')
+    if (!(input instanceof HTMLInputElement)) return
+    input.focus()
+    input.select()
+  }, [location.state])
+
+  // Alt+N mở form BN mới: focus ô Họ tên sau khi form đã render.
+  useEffect(() => {
+    if (newPatientFocusTick === 0) return
+    const input = document.getElementById('new-full-name')
+    if (input instanceof HTMLInputElement) input.focus()
+  }, [newPatientFocusTick])
+
+  function openNewPatientForm() {
+    setShowNew(true)
+    setResults(null)
+    setForm((current) => ({ ...current, phone }))
+    setNewPatientFocusTick((tick) => tick + 1)
+  }
 
   function updateForm<K extends keyof NewPatientForm>(
     key: K,
@@ -940,6 +972,23 @@ function ReceptionView({
     }
   }
 
+  useShortcuts('reception', {
+    'reception.focusPhone': () => {
+      const input = document.getElementById('search-phone')
+      if (!(input instanceof HTMLInputElement)) return
+      input.focus()
+      input.select()
+    },
+    'reception.newPatient': () => {
+      openNewPatientForm()
+      showToast('Đã mở form bệnh nhân mới.', 'info')
+    },
+    'reception.submit': () => {
+      if (!showNew || creating || !online) return
+      newPatientFormRef.current?.requestSubmit()
+    },
+  })
+
   return (
     <section className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -987,9 +1036,10 @@ function ReceptionView({
       >
         <label
           htmlFor="search-phone"
-          className="text-sm font-semibold text-slate-800"
+          className="inline-flex items-center gap-2 text-sm font-semibold text-slate-800"
         >
           Tìm theo số điện thoại
+          <KbdHint combo={COMBO_RECEPTION_FOCUS_PHONE} />
         </label>
         <div className="mt-1 flex flex-wrap gap-2">
           <input
@@ -998,6 +1048,8 @@ function ReceptionView({
             inputMode="numeric"
             value={phone}
             maxLength={15}
+            aria-keyshortcuts="F2"
+            title="Tìm theo SĐT (F2)"
             onChange={(event) => setPhone(event.target.value)}
             placeholder="0912345678"
             className={`${FIELD_CLASS} sm:max-w-xs`}
@@ -1011,14 +1063,13 @@ function ReceptionView({
           </button>
           <button
             type="button"
-            onClick={() => {
-              setShowNew(true)
-              setResults(null)
-              setForm((current) => ({ ...current, phone }))
-            }}
-            className="rounded-lg border border-teal-300 bg-white px-4 py-2 text-sm font-medium text-teal-800 transition hover:bg-teal-50"
+            onClick={openNewPatientForm}
+            title="Mở form bệnh nhân mới (Alt+N)"
+            aria-keyshortcuts="Alt+N"
+            className="inline-flex items-center gap-2 rounded-lg border border-teal-300 bg-white px-4 py-2 text-sm font-medium text-teal-800 transition hover:bg-teal-50"
           >
             + Bệnh nhân mới
+            <KbdHint combo={COMBO_RECEPTION_NEW_PATIENT} />
           </button>
         </div>
         {searchError && (
@@ -1080,6 +1131,7 @@ function ReceptionView({
 
       {showNew && (
         <form
+          ref={newPatientFormRef}
           onSubmit={handleCreate}
           className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5"
         >
@@ -1275,9 +1327,12 @@ function ReceptionView({
           <button
             type="submit"
             disabled={creating || !online}
-            className="mt-4 rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
+            title="Tạo hồ sơ & tiếp nhận (Ctrl+S hoặc Ctrl+Enter)"
+            aria-keyshortcuts="Control+S Control+Enter"
+            className="mt-4 inline-flex items-center gap-2 rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
           >
             {creating ? 'Đang tiếp nhận…' : 'Tạo hồ sơ & tiếp nhận'}
+            <KbdHint combo={COMBO_RECEPTION_SUBMIT} />
           </button>
         </form>
       )}
