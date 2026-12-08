@@ -2360,8 +2360,8 @@ function writeReport(
     `- Tổng: ${stats.medicines.length} thuốc; NEEDS_REVIEW: ${medicineReviewCount}.`,
   )
   lines.push(
-    `- Cổng Pha 2 (active thiếu unit/defaultDosage/defaultFrequency): ${phase2BlockedCount} — ` +
-      'Pha 2 sẽ TỪ CHỐI import nếu chưa duyệt tay hết.',
+    `- Cổng Pha 2 (thiếu unit/defaultDosage/defaultFrequency): ${phase2BlockedCount} — ` +
+      'quyết định 7A: KHÔNG chặn import; mọi thuốc ghi thẳng với needsReview:true + legacyRawUsage và rà trên app.',
   )
   lines.push('- File rà tay: `medicines_mapping_review.csv` (ngoài repo).')
   lines.push('')
@@ -2886,7 +2886,7 @@ async function main(): Promise<void> {
       .join(', ') || '(không có)'}`,
   )
   console.log(
-    `thuốc NEEDS_REVIEW: ${medicineReviewCount}/61; cổng Pha 2 chặn: ${phase2BlockedCount}`,
+    `thuốc NEEDS_REVIEW: ${medicineReviewCount}/61; thiếu default (không chặn import): ${phase2BlockedCount}`,
   )
   console.log(`exceptions: ${exceptions.length} -> ${exceptionsPath}`)
   console.log(`report: ${reportPath}`)

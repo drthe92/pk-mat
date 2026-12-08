@@ -50,6 +50,12 @@ function doctorDb() {
     .firestore()
 }
 
+function doctorRoleDb() {
+  return testEnv
+    .authenticatedContext('staff-doctor-role', { staff: true, role: 'doctor' })
+    .firestore()
+}
+
 function isoDate(offsetDays: number) {
   return new Date(Date.now() + offsetDays * DAY_MS).toISOString().slice(0, 10)
 }
@@ -1568,5 +1574,98 @@ describe('booking-fix-001: Rules siết slotTime theo lịch mở cửa', () => 
     await assertSucceeds(
       bookingBatchFor('appt-custom-slot', slotDate, '12:00', 1).commit(),
     )
+  })
+})
+
+function medicineData(overrides: Record<string, unknown> = {}) {
+  return {
+    name: 'Ofloxacin 0.3%',
+    nameNormalized: 'ofloxacin 0.3%',
+    activeIngredient: 'Ofloxacin',
+    unit: 'Lọ 5ml',
+    defaultDosage: '1 giọt',
+    defaultFrequency: '4 lần/ngày',
+    defaultInstruction: 'Nhỏ mắt',
+    defaultEye: 'OD',
+    defaultDurationDays: 7,
+    defaultQuantity: 5,
+    needsReview: false,
+    legacyRawUsage: '',
+    legacyMedicineId: 'MED-001',
+    searchKeywords: ['kháng sinh', 'OFX'],
+    active: true,
+    updatedAt: Timestamp.now(),
+    updatedBy: 'staff-owner',
+    ...overrides,
+  }
+}
+
+describe('medicine-catalog-001: quyền + miền giá trị danh mục thuốc', () => {
+  it('owner/doctor tạo và sửa thuốc được phép', async () => {
+    await assertSucceeds(
+      setDoc(doc(doctorDb(), 'medicines', 'med-owner'), medicineData()),
+    )
+    await assertSucceeds(
+      setDoc(doc(doctorRoleDb(), 'medicines', 'med-doctor'), medicineData()),
+    )
+    await assertSucceeds(
+      updateDoc(doc(doctorDb(), 'medicines', 'med-owner'), {
+        defaultQuantity: null,
+        defaultDurationDays: null,
+        needsReview: true,
+      }),
+    )
+  })
+
+  it('staff thuần (không role owner/doctor) bị từ chối create + update', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), 'medicines', 'med-existing'),
+        medicineData(),
+      )
+    })
+    await assertFails(
+      setDoc(doc(staffDb(), 'medicines', 'med-staff'), medicineData()),
+    )
+    await assertFails(
+      updateDoc(doc(staffDb(), 'medicines', 'med-existing'), {
+        defaultDosage: '2 giọt',
+      }),
+    )
+    await assertSucceeds(
+      getDoc(doc(staffDb(), 'medicines', 'med-existing')),
+    )
+  })
+
+  it('delete luôn bị từ chối (kể cả owner)', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), 'medicines', 'med-delete'),
+        medicineData(),
+      )
+    })
+    await assertFails(deleteDoc(doc(doctorDb(), 'medicines', 'med-delete')))
+  })
+
+  it('miền giá trị sai bị từ chối', async () => {
+    const badCases: Array<Record<string, unknown>> = [
+      { defaultDurationDays: 0 },
+      { defaultDurationDays: 366 },
+      { defaultDurationDays: 1.5 },
+      { defaultQuantity: 0 },
+      { defaultQuantity: 1000 },
+      { defaultEye: 'XX' },
+      { needsReview: 'yes' },
+      { searchKeywords: Array.from({ length: 21 }, (_, index) => `k${index}`) },
+      { searchKeywords: 'khong-phai-list' },
+    ]
+    for (const [index, bad] of badCases.entries()) {
+      await assertFails(
+        setDoc(
+          doc(doctorDb(), 'medicines', `med-bad-${index}`),
+          medicineData(bad),
+        ),
+      )
+    }
   })
 })

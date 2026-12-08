@@ -15,5 +15,6 @@
 
 export * from './booking'
 export * from './clinic'
+export * from './medicines'
 export * from './refraction'
 export * from './lookup'

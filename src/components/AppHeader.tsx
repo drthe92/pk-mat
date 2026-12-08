@@ -1,4 +1,4 @@
-import { Link, NavLink } from 'react-router'
+import { Link, NavLink, useLocation } from 'react-router'
 import { useShortcutHelp } from '../core/shortcuts'
 import { KbdHint } from './KbdHint'
 
@@ -9,6 +9,8 @@ const navItems = [
 
 export function AppHeader() {
   const { helpOpen, toggleHelp } = useShortcutHelp()
+  const location = useLocation()
+  const inClinic = location.pathname.startsWith('/clinic')
 
   return (
     <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/90 backdrop-blur">
@@ -31,7 +33,7 @@ export function AppHeader() {
         </Link>
 
         <nav aria-label="Điều hướng chính" className="flex flex-wrap items-center gap-1">
-          {navItems.map((item) => (
+          {[...navItems, ...(inClinic ? [{ to: '/clinic/medicines', label: 'Danh mục thuốc', end: false }] : [])].map((item) => (
             <NavLink
               key={item.to}
               to={item.to}

@@ -467,9 +467,22 @@ export interface Medicine {
   defaultDosage: string
   defaultFrequency: string
   defaultInstruction: string
-  defaultEye?: PrescriptionRoute
+  defaultEye?: PrescriptionRoute | null
+  /** Số ngày mặc định; null = dùng theo nhu cầu (không điền). */
+  defaultDurationDays?: number | null
+  /** Số lượng mặc định; null = dùng theo nhu cầu (không điền). */
+  defaultQuantity?: number | null
+  /** Dòng migrate cần bác sĩ rà lại trên app. */
+  needsReview?: boolean
+  /** Chuỗi Default_Usage gốc từ Sheet — chỉ nội bộ, không in/Portal. */
+  legacyRawUsage?: string
+  /** Medicine_ID gốc từ Sheet (để đối chiếu trùng mã). */
+  legacyMedicineId?: string | null
+  /** Từ khóa tìm kiếm không dấu (tên thương mại, viết tắt…). */
+  searchKeywords?: string[]
   active: boolean
   updatedAt: Timestamp
+  updatedBy?: string
 }
 
 /* ------------------------------------------------------------------ */

@@ -474,9 +474,31 @@ service cloud.firestore {
 
     match /medicines/{medicineId} {
       allow get, list: if isStaff();
-      allow create, update: if isStaff()
+      // Chỉ owner/doctor được sửa danh mục; staff thuần chỉ đọc.
+      allow create, update: if hasRole(['owner', 'doctor'])
         && isNonEmptyString(request.resource.data.name, 200)
-        && request.resource.data.active is bool;
+        && request.resource.data.active is bool
+        && (!('defaultDurationDays' in request.resource.data)
+            || request.resource.data.defaultDurationDays == null
+            || (request.resource.data.defaultDurationDays is int
+                && request.resource.data.defaultDurationDays >= 1
+                && request.resource.data.defaultDurationDays <= 365))
+        && (!('defaultQuantity' in request.resource.data)
+            || request.resource.data.defaultQuantity == null
+            || (request.resource.data.defaultQuantity is number
+                && request.resource.data.defaultQuantity > 0
+                && request.resource.data.defaultQuantity <= 999))
+        && (!('defaultEye' in request.resource.data)
+            || request.resource.data.defaultEye == null
+            || request.resource.data.defaultEye in
+                ['OD', 'OS', 'OU', 'PO', 'OTHER'])
+        && (!('needsReview' in request.resource.data)
+            || request.resource.data.needsReview is bool)
+        && (!('searchKeywords' in request.resource.data)
+            || (request.resource.data.searchKeywords is list
+                && request.resource.data.searchKeywords.size() <= 20))
+        && (!('updatedBy' in request.resource.data)
+            || request.resource.data.updatedBy is string);
       allow delete: if false; // dùng active = false
     }
 

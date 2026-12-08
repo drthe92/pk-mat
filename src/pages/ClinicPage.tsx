@@ -1,7 +1,18 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
+import { Combobox } from '../components/Combobox'
 import { KbdHint } from '../components/KbdHint'
+import { MedicineCatalogDialog } from '../components/MedicineCatalogDialog'
 import { useToast } from '../components/toast-context'
+import {
+  medicineOptionLines,
+  searchMedicines,
+} from '../core/search/medicineSearch'
+import {
+  applyMedicineSelection,
+  applyTypedMedicineName,
+  isOutsideCatalog,
+} from '../core/prescriptions/medicineDefaults'
 import { useShortcutModal, useShortcuts } from '../core/shortcuts'
 import {
   VISIT_BLOCK_LABELS,
@@ -50,7 +61,6 @@ import {
   mergeBcvaFromFinalRx,
   normalizePhone,
   normalizeRefractionEye,
-  normalizeSearchName,
   PRISM_BASES,
   PRISM_MIN,
   PRISM_WARN,
@@ -58,6 +68,7 @@ import {
   removePrescriptionLine,
   validateEncounterVitals,
   validatePatientDraft,
+  validatePrescriptionLine,
   validatePrescriptionWeight,
   validateRefraction,
   type PatientDraft,
@@ -1479,6 +1490,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   const [medicines, setMedicines] = useState<MedicineWithId[]>([])
   const [medicinesError, setMedicinesError] = useState<string | null>(null)
   const [rxRows, setRxRows] = useState<RxRow[]>([])
+  const [catalogLineId, setCatalogLineId] = useState<string | null>(null)
   const [generalAdvice, setGeneralAdvice] = useState('')
   const [rxSaving, setRxSaving] = useState(false)
   const [rxError, setRxError] = useState<string | null>(null)
@@ -2143,30 +2155,28 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     )
   }
 
+  /** Gõ tay: không ghi đè ô khác; rời danh mục thì medicineId = null. */
   function handleRxNameChange(lineId: string, value: string) {
     markPrescriptionDirty()
-    const normalized = normalizeSearchName(value)
-    const medicine = medicines.find(
-      (item) => normalizeSearchName(item.name) === normalized,
-    )
     setRxRows((current) =>
-      current.map((row) => {
-        if (row.lineId !== lineId) return row
-        if (!medicine) {
-          return { ...row, name: value, medicineId: null }
-        }
-        return {
-          ...row,
-          name: value,
-          medicineId: medicine.id,
-          activeIngredient: medicine.activeIngredient,
-          unit: medicine.unit,
-          dosage: row.dosage || medicine.defaultDosage,
-          frequency: row.frequency || medicine.defaultFrequency,
-          instruction: row.instruction || medicine.defaultInstruction,
-          eye: medicine.defaultEye ?? row.eye,
-        }
-      }),
+      current.map((row) =>
+        row.lineId === lineId
+          ? applyTypedMedicineName(row, value, medicines)
+          : row,
+      ),
+    )
+  }
+
+  /** Chọn từ gợi ý/danh mục: quy tắc 1–3 (chọn lại đúng thuốc = no-op). */
+  function handleRxMedicineSelect(lineId: string, medicine: MedicineWithId) {
+    const row = rxRows.find((item) => item.lineId === lineId)
+    setCatalogLineId(null)
+    if (!row || row.medicineId === medicine.id) return
+    markPrescriptionDirty()
+    setRxRows((current) =>
+      current.map((item) =>
+        item.lineId === lineId ? applyMedicineSelection(item, medicine) : item,
+      ),
     )
   }
 
@@ -5194,12 +5204,6 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
           </p>
         )}
 
-        <datalist id="medicine-options">
-          {medicines.map((medicine) => (
-            <option key={medicine.id} value={medicine.name} />
-          ))}
-        </datalist>
-
         {rxRows.length === 0 && (
           <p className="mt-3 text-sm text-slate-500">
             Chưa có thuốc trong đơn.
@@ -5225,20 +5229,56 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                 </button>
               </div>
               <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                <input
-                  aria-label={`Tên thuốc ${index + 1}`}
-                  id={
-                    index === rxRows.length - 1 ? 'rx-name-last' : undefined
-                  }
-                  list="medicine-options"
-                  placeholder="Tên thuốc"
-                  value={row.name}
-                  maxLength={150}
-                  onChange={(event) =>
-                    handleRxNameChange(row.lineId, event.target.value)
-                  }
-                  className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
-                />
+                <div className="flex items-start gap-1">
+                  <Combobox
+                    ariaLabel={`Tên thuốc ${index + 1}`}
+                    inputId={
+                      index === rxRows.length - 1 ? 'rx-name-last' : undefined
+                    }
+                    placeholder="Tên thuốc (gõ không dấu để tìm)"
+                    value={row.name}
+                    maxLength={150}
+                    className="min-w-0 flex-1"
+                    options={searchMedicines(row.name, medicines)}
+                    getOptionId={(medicine) =>
+                      `rx-med-${row.lineId}-${medicine.id}`
+                    }
+                    getOptionLabel={(medicine) => medicine.name}
+                    renderOption={(medicine) => {
+                      const lines = medicineOptionLines(medicine)
+                      return (
+                        <>
+                          <span className="flex flex-wrap items-center gap-1.5 font-medium">
+                            {lines.primary}
+                            {medicine.needsReview && (
+                              <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                                Chưa rà
+                              </span>
+                            )}
+                          </span>
+                          {lines.secondary !== '' && (
+                            <span className="mt-0.5 block text-xs text-slate-500">
+                              {lines.secondary}
+                            </span>
+                          )}
+                        </>
+                      )
+                    }}
+                    onValueChange={(value) =>
+                      handleRxNameChange(row.lineId, value)
+                    }
+                    onSelect={(medicine) =>
+                      handleRxMedicineSelect(row.lineId, medicine)
+                    }
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setCatalogLineId(row.lineId)}
+                    className="shrink-0 rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Chọn từ danh mục
+                  </button>
+                </div>
                 <input
                   aria-label={`Hoạt chất ${index + 1}`}
                   placeholder="Hoạt chất"
@@ -5337,9 +5377,36 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                   className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm sm:col-span-2"
                 />
               </div>
+              {isOutsideCatalog(row) && (
+                <p className="mt-2">
+                  <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                    Ngoài danh mục
+                  </span>
+                </p>
+              )}
+              {row.name.trim() !== '' && (
+                <ul className="mt-2 space-y-0.5 text-xs text-red-700">
+                  {Object.values(validatePrescriptionLine(row))
+                    .filter(Boolean)
+                    .map((message, errorIndex) => (
+                      <li key={errorIndex}>• {message}</li>
+                    ))}
+                </ul>
+              )}
             </li>
           ))}
         </ul>
+
+        <MedicineCatalogDialog
+          open={catalogLineId !== null}
+          medicines={medicines}
+          onSelect={(medicine) => {
+            if (catalogLineId) {
+              handleRxMedicineSelect(catalogLineId, medicine)
+            }
+          }}
+          onClose={() => setCatalogLineId(null)}
+        />
 
         <label className="mt-3 block text-sm font-medium text-slate-700">
           Lời dặn chung

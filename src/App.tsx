@@ -7,6 +7,7 @@ import { BookPage } from './pages/BookPage'
 import { ClinicPage } from './pages/ClinicPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { LookupPage } from './pages/LookupPage'
+import { MedicinesPage } from './pages/MedicinesPage'
 import { NotFoundPage } from './pages/NotFoundPage'
 import {
   ShortcutProvider,
@@ -54,6 +55,14 @@ function AppShell() {
             element={
               <AuthGuard>
                 <DashboardPage />
+              </AuthGuard>
+            }
+          />
+          <Route
+            path="/clinic/medicines"
+            element={
+              <AuthGuard>
+                <MedicinesPage />
               </AuthGuard>
             }
           />
