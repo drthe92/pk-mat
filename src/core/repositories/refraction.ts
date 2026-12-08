@@ -29,6 +29,13 @@ import {
 import { getFirebaseClient } from '../firebaseClient'
 import { buildSharePayload } from '../lookup/sharePayload'
 import {
+  groupRefractionsByEncounter,
+  hasFinalRxData,
+  hasOldRxData,
+  mergeEncounterRefractions,
+} from '../refraction/merge'
+import { isLensType } from '../validators/refraction'
+import {
   ClinicError,
   getPrescription,
   VERSION_CONFLICT_MESSAGE,
@@ -115,17 +122,42 @@ export async function getRefraction(
   encounterId: string,
 ): Promise<RefractionWithId | null> {
   const { db } = getFirebaseClient()
-  const snapshot = await getDoc(doc(db, 'refractions', encounterId))
-  if (!snapshot.exists()) return null
-  return { ...(snapshot.data() as Refraction), id: snapshot.id }
+  try {
+    // Fast-path: ca live chỉ tốn đúng 1 read.
+    const snapshot = await getDoc(doc(db, 'refractions', encounterId))
+    if (snapshot.exists()) {
+      return { ...(snapshot.data() as Refraction), id: snapshot.id }
+    }
+
+    // Fallback: 7 doc migrate dùng id rx_<hex>, gộp theo encounterId.
+    const legacy = await getDocs(
+      query(
+        collection(db, 'refractions'),
+        where('encounterId', '==', encounterId),
+        limit(10),
+      ),
+    )
+    if (legacy.empty) return null
+    return mergeEncounterRefractions(
+      encounterId,
+      legacy.docs.map((item) => ({
+        ...(item.data() as Refraction),
+        id: item.id,
+      })),
+    )
+  } catch (error) {
+    throw mapFirestoreError(error)
+  }
 }
 
 /**
- * Đơn kính gần nhất của bệnh nhân — query hẹp 1 document, không đọc toàn bảng.
- * Dùng cho nút "Tải Old Rx từ lần khám gần nhất".
+ * Đơn kính gần nhất của bệnh nhân — chỉ trả lượt có Final Rx thật.
+ * Quét 15 doc gần nhất (index patientId ASC + visitDate DESC), gộp theo
+ * encounterId nên 1–3 doc migrate của cùng lượt không bị tính thành nhiều lượt.
  */
 export async function getOldRx(
   patientId: string,
+  excludeEncounterId?: string,
 ): Promise<RefractionWithId | null> {
   const { db } = getFirebaseClient()
   try {
@@ -134,11 +166,24 @@ export async function getOldRx(
         collection(db, 'refractions'),
         where('patientId', '==', patientId),
         orderBy('visitDate', 'desc'),
-        limit(1),
+        limit(15),
       ),
     )
-    const first = snapshot.docs[0]
-    return first ? { ...(first.data() as Refraction), id: first.id } : null
+    const docs = snapshot.docs.map((item) => ({
+      ...(item.data() as Refraction),
+      id: item.id,
+    }))
+    const merged = [...groupRefractionsByEncounter(docs)]
+      .filter(([encounterId]) => encounterId !== excludeEncounterId)
+      .map(([encounterId, group]) =>
+        mergeEncounterRefractions(encounterId, group),
+      )
+      .filter((item) => item !== null)
+      .sort(
+        (a, b) =>
+          b.visitDate.localeCompare(a.visitDate) || a.id.localeCompare(b.id),
+      )
+    return merged.find((item) => hasFinalRxData(item.finalRx)) ?? null
   } catch (error) {
     throw mapFirestoreError(error)
   }
@@ -152,21 +197,46 @@ export async function listRxHistory(
 ): Promise<ShareTokenHistoryItem[]> {
   const { db } = getFirebaseClient()
   try {
+    // Mỗi lượt có thể có tới 3 doc migrate → quét rộng hơn max nhưng có trần.
+    const scanLimit = Math.min(max * 3 + 5, 60)
     const snapshot = await getDocs(
       query(
         collection(db, 'refractions'),
         where('patientId', '==', patientId),
         orderBy('visitDate', 'desc'),
-        limit(max + 1),
+        limit(scanLimit),
       ),
     )
-    const refractions = snapshot.docs
-      .map((item) => item.data() as Refraction)
+    const docs = snapshot.docs
+      .map((item) => ({
+        ...(item.data() as Refraction),
+        id: item.id,
+      }))
       .filter((item) => item.visitDate < beforeVisitDate)
-      .slice(0, max)
+
+    const merged = [...groupRefractionsByEncounter(docs)]
+      .map(([encounterId, group]) =>
+        mergeEncounterRefractions(encounterId, group),
+      )
+      .filter((item) => item !== null)
+      .sort(
+        (a, b) =>
+          b.visitDate.localeCompare(a.visitDate) || a.id.localeCompare(b.id),
+      )
+
+    // Một lượt chỉ xuất hiện một lần; ngày trùng giữ bản gộp đầu tiên.
+    const seenDates = new Set<IsoDate>()
+    const refractions: typeof merged = []
+    for (const item of merged) {
+      if (seenDates.has(item.visitDate)) continue
+      seenDates.add(item.visitDate)
+      refractions.push(item)
+      if (refractions.length >= max) break
+    }
     if (refractions.length === 0) return []
 
-    // Chẩn đoán nằm ở encounters; đọc 1 lượt query hẹp rồi ghép theo visitDate.
+    // Chẩn đoán nằm ở encounters; ưu tiên ghép theo encounterId, fallback ngày.
+    const diagnosisByEncounter = new Map<string, string[]>()
     const diagnosisByVisit = new Map<string, string[]>()
     try {
       const encounters = await getDocs(
@@ -174,24 +244,23 @@ export async function listRxHistory(
           collection(db, 'encounters'),
           where('patientId', '==', patientId),
           orderBy('visitDate', 'desc'),
-          limit(max + 1),
+          limit(scanLimit),
         ),
       )
       for (const item of encounters.docs) {
         const data = item.data() as { visitDate?: string; diagnoses?: unknown }
         const list = Array.isArray(data.diagnoses) ? data.diagnoses : []
-        diagnosisByVisit.set(
-          data.visitDate ?? '',
-          list
-            .map((diagnosis) =>
-              typeof diagnosis === 'object' &&
-              diagnosis !== null &&
-              'name' in diagnosis
-                ? String((diagnosis as { name?: unknown }).name ?? '').trim()
-                : '',
-            )
-            .filter((name) => name !== ''),
-        )
+        const names = list
+          .map((diagnosis) =>
+            typeof diagnosis === 'object' &&
+            diagnosis !== null &&
+            'name' in diagnosis
+              ? String((diagnosis as { name?: unknown }).name ?? '').trim()
+              : '',
+          )
+          .filter((name) => name !== '')
+        diagnosisByEncounter.set(item.id, names)
+        diagnosisByVisit.set(data.visitDate ?? '', names)
       }
     } catch {
       // Không đọc được encounters thì vẫn trả lịch sử khúc xạ, diagnoses rỗng.
@@ -199,8 +268,11 @@ export async function listRxHistory(
 
     return refractions.map((item) => ({
       visitDate: item.visitDate,
-      diagnoses: diagnosisByVisit.get(item.visitDate) ?? [],
-      finalRx: item.finalRx ?? null,
+      diagnoses:
+        diagnosisByEncounter.get(item.encounterId) ??
+        diagnosisByVisit.get(item.visitDate) ??
+        [],
+      finalRx: hasFinalRxData(item.finalRx) ? item.finalRx : null,
       lensType: item.lensType ?? null,
     }))
   } catch (error) {
@@ -222,8 +294,10 @@ export interface RefractionSaveInput {
 }
 
 /**
- * Ghi `refractions/{encounterId}` với optimistic locking mềm.
+ * Ghi `refractions/{encounterId}` với optimistic locking mềm — Canonize-on-write.
  * `baseVersion = 0` khi chưa có document; lưu lần đầu tạo `version = 1`.
+ * Ca migrate chưa có doc chuẩn: lần lưu đầu tạo doc gộp tại encounterId,
+ * KHÔNG sửa/xóa các doc `rx_...` gốc. Các lần sau update như luồng cũ.
  * ONLINE-ONLY: đọc/ghi phải tới được server; mất mạng trả lỗi ngay.
  */
 export async function saveRefraction(
@@ -235,6 +309,14 @@ export async function saveRefraction(
   const { db } = getFirebaseClient()
   const refractionRef = doc(db, 'refractions', encounterId)
   const encounterRef = doc(db, 'encounters', encounterId)
+
+  // Q1=1A: không cho ghi doc chuẩn với lensType null/rỗng.
+  if (!isLensType(data.lensType)) {
+    throw new ClinicError(
+      'invalid_input',
+      'Bắt buộc chọn loại tròng trước khi lưu.',
+    )
+  }
 
   let existing: Refraction | null = null
   try {
@@ -249,11 +331,13 @@ export async function saveRefraction(
       ? existing.version
       : 1
     : 0
-  if (serverVersion !== baseVersion) {
+  // Chỉ kiểm tra version khi doc chuẩn đã tồn tại. View gộp migrate mang
+  // version của doc rx_... nên không dùng để chặn lần canonize đầu tiên.
+  if (existing && serverVersion !== baseVersion) {
     throw new ClinicError('version_conflict', VERSION_CONFLICT_MESSAGE)
   }
 
-  const nextVersion = serverVersion + 1
+  const nextVersion = existing ? serverVersion + 1 : 1
   const payload = {
     encounterId,
     patientId: data.patientId,
@@ -478,13 +562,15 @@ export async function createShareLinkForEncounter(
       () => [],
     ),
   ])
+  const oldRx = refraction?.oldRx ?? null
+  const finalRx = refraction?.finalRx ?? null
   const payload = buildSharePayload({
     encounter,
-    oldRx: refraction?.oldRx ?? null,
+    oldRx: hasOldRxData(oldRx) ? oldRx : null,
     objective: refraction?.objective ?? null,
     subjective: refraction?.subjective ?? null,
     contactLensSpec: refraction?.contactLensSpec ?? null,
-    finalRx: refraction?.finalRx ?? null,
+    finalRx: hasFinalRxData(finalRx) ? finalRx : null,
     lensType: refraction?.lensType ?? null,
     lensTypeNote: refraction?.lensTypeNote ?? '',
     instructions: refraction?.instructions ?? '',

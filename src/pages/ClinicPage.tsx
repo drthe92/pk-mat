@@ -2755,9 +2755,11 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         encounter.patientId,
         encounter.visitDate,
       )
+      const lensType = input.lensType
+      if (!lensType) return null
       return {
         finalRx: input.finalRx,
-        lensType: input.lensType,
+        lensType,
         lensTypeNote: input.lensTypeNote ?? '',
         instructions: input.instructions,
       }
@@ -2765,6 +2767,8 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     if (!encounter.hasRefraction) return null
     const saved = await getRefraction(encounter.id).catch(() => null)
     if (!saved) return null
+    // lensType null = chưa xác định loại tròng, chưa có đơn kính để in.
+    if (!saved.lensType) return null
     return {
       finalRx: saved.finalRx,
       lensType: saved.lensType,

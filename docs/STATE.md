@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-08 10:49 UTC (refraction-fix-001)
+Cập nhật: 2026-12-08 10:57 UTC (refraction-fix-002)
 
 ## Đã xong
 
@@ -575,6 +575,25 @@ Cập nhật: 2026-12-08 10:49 UTC (refraction-fix-001)
     `sourceDocIds`, `presentLayers`; `groupRefractionsByEncounter`.
   - Kiểm chứng: lint pass, unit **226/226 pass** (17 file). Typecheck/build còn
     đúng 1 lỗi `ClinicPage.tsx:2770` (chặn in khi `lensType` null — bước sau).
+
+- **refraction-fix-002 bước 2/5 (2026-12-08 10:57 UTC):** repository đọc tương
+  thích ngược 7 doc migrate + Canonize-on-write.
+  - `getRefraction`: fast-path `refractions/{encounterId}` (1 read); fallback
+    query `encounterId ==` + `limit(10)` rồi `mergeEncounterRefractions`
+    (giữ `isMigratedView`/`sourceDocIds`).
+  - `getOldRx(patientId, excludeEncounterId?)`: `limit(15)`, gộp theo
+    encounterId, chỉ trả lượt có `hasFinalRxData`; bỏ qua doc old/objective lẻ.
+  - `listRxHistory`: `limit(min(max*3+5, 60))`, gộp encounter, khử trùng ngày,
+    sắp giảm dần; `finalRx` null khi tầng rỗng; chẩn đoán ưu tiên encounterId,
+    fallback visitDate.
+  - `createShareLinkForEncounter`: chỉ gửi `oldRx`/`finalRx` khi có dữ liệu thật.
+  - `saveRefraction`: chưa có doc chuẩn → tạo `refractions/{encounterId}`
+    version 1 (không sửa/xóa `rx_...`); đã có → update + optimistic locking như
+    cũ; chặn `lensType` null/không hợp lệ (Q1=1A).
+  - Vá typecheck `ClinicPage.resolveGlassesForPrint`: `lensType` null → không
+    trả đơn để in (bước 3–4 hoàn thiện nhãn "Chưa xác định" + chặn nút in).
+  - Kiểm chứng: lint/typecheck/build pass; unit **236/236** (18 file, +10 test
+    repository dùng mock Firestore, không cần Emulator).
 
 ## Chưa xong
 
