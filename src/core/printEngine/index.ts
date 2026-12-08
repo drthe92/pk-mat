@@ -1491,35 +1491,61 @@ async function maybeQr(data: {
   return renderQrSvg(buildLookupUrl(data.tokenId))
 }
 
-function openPrintWindow(html: string): boolean {
+export interface PrintWindowOptions {
+  /**
+   * Cửa sổ đã mở đồng bộ ngay lúc nhấn phím (trước mọi await) để tránh
+   * popup blocker. Nếu không có, printEngine tự window.open như cũ.
+   */
+  preOpenedWindow?: Window | null
+}
+
+function openPrintWindow(
+  html: string,
+  preOpenedWindow?: Window | null,
+): boolean {
   if (typeof window === 'undefined') return false
-  const win = window.open('', '_blank', 'width=920,height=1200')
-  if (!win) return false
-  win.document.open()
-  win.document.write(html)
-  win.document.close()
-  win.focus()
-  // window.print() chỉ được trigger duy nhất trong wrapDocument (sau fonts.ready).
-  return true
+  const preOpened = preOpenedWindow ?? null
+  let win: Window | null =
+    preOpened && !preOpened.closed ? preOpened : null
+  if (!win) {
+    const opened = window.open('', '_blank', 'width=920,height=1200')
+    if (!opened) return false
+    win = opened
+  }
+  try {
+    win.document.open()
+    win.document.write(html)
+    win.document.close()
+    win.focus()
+    // window.print() chỉ được trigger duy nhất trong wrapDocument (sau fonts.ready).
+    return true
+  } catch {
+    if (win !== preOpened) win.close()
+    return false
+  }
 }
 
 /** In bệnh án A4. */
 export async function printMedicalRecord(
   data: MedicalRecordPrintData,
+  options: PrintWindowOptions = {},
 ): Promise<boolean> {
   const qrSvg = await maybeQr(data)
   return openPrintWindow(
     buildMedicalRecordHtml({ ...data, qrSvg: qrSvg ?? undefined }),
+    options.preOpenedWindow,
   )
 }
 
 /** In đơn thuốc A4. */
 export async function printPrescription(
   data: PrescriptionPrintData,
+  options: PrintWindowOptions = {},
 ): Promise<boolean> {
   const qrSvg = await maybeQr(data)
   return openPrintWindow(
     buildPrescriptionHtml({ ...data, qrSvg: qrSvg ?? undefined }),
+    options.preOpenedWindow,
   )
 }
 
@@ -1529,10 +1555,12 @@ export async function printPrescription(
  */
 export async function printGlassesRx(
   data: GlassesRxPrintData,
+  options: PrintWindowOptions = {},
 ): Promise<boolean> {
   const qrSvg = await maybeQr(data)
   return openPrintWindow(
     buildGlassesRxHtml({ ...data, qrSvg: qrSvg ?? undefined }),
+    options.preOpenedWindow,
   )
 }
 
@@ -1540,6 +1568,7 @@ export async function printGlassesRx(
 export async function printSections(
   sections: PrintSection[],
   title = 'Hồ sơ lượt khám',
+  options: PrintWindowOptions = {},
 ): Promise<boolean> {
   const clinicSection = sections.find(
     (section) => section.data.mode === 'clinic' && section.data.tokenId,
@@ -1557,5 +1586,8 @@ export async function printSections(
       data: { ...section.data, qrSvg: section.data.qrSvg ?? sharedQr },
     } as PrintSection
   })
-  return openPrintWindow(buildSectionsHtml(prepared, title))
+  return openPrintWindow(
+    buildSectionsHtml(prepared, title),
+    options.preOpenedWindow,
+  )
 }

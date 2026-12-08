@@ -12,6 +12,10 @@ import type {
   KeyboardEventLike,
   ShortcutDefinition,
 } from '../../src/core/shortcuts/types'
+import {
+  formatVisitSavedMessage,
+  visitSavePlan,
+} from '../../src/core/shortcuts/visit'
 
 function key(
   code: string,
@@ -246,5 +250,50 @@ describe('formatComboLabel', () => {
     expect(formatComboLabel({ code: 'Escape' })).toBe('Esc')
     expect(formatComboLabel({ code: 'BracketLeft', alt: true })).toBe('Alt+[')
     expect(formatComboLabel({ code: 'Slash', key: '?', shift: true })).toBe('?')
+  })
+})
+
+describe('visit — lưu thông minh theo khối dirty', () => {
+  it('chỉ lưu khối dirty, đúng thứ tự an toàn', () => {
+    expect(
+      visitSavePlan({
+        admin: true,
+        clinical: false,
+        refraction: true,
+        prescription: true,
+      }),
+    ).toEqual(['admin', 'refraction', 'prescription'])
+
+    expect(
+      visitSavePlan({
+        admin: false,
+        clinical: true,
+        refraction: false,
+        prescription: false,
+      }),
+    ).toEqual(['clinical'])
+  })
+
+  it('không có khối dirty → không lưu gì', () => {
+    expect(
+      visitSavePlan({
+        admin: false,
+        clinical: false,
+        refraction: false,
+        prescription: false,
+      }),
+    ).toEqual([])
+  })
+
+  it('toast tổng hợp đúng mẫu "Đã lưu: … (HH:mm)"', () => {
+    expect(
+      formatVisitSavedMessage(
+        ['admin', 'clinical'],
+        new Date('2026-12-08T03:05:00Z'),
+      ),
+    ).toBe('Đã lưu: Hành chính, Lâm sàng (10:05)')
+    expect(formatVisitSavedMessage([], new Date())).toBe(
+      'Không có thay đổi cần lưu.',
+    )
   })
 })

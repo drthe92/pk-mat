@@ -1,5 +1,15 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
+import { KbdHint } from '../components/KbdHint'
+import { useToast } from '../components/toast-context'
+import { useShortcutModal, useShortcuts } from '../core/shortcuts'
+import {
+  VISIT_BLOCK_LABELS,
+  formatVisitSavedMessage,
+  visitSavePlan,
+  type VisitBlock,
+  type VisitDirtyState,
+} from '../core/shortcuts/visit'
 import {
   ClinicError,
   createEncounter,
@@ -570,9 +580,11 @@ interface EyeInputsProps {
   od: EyeForm
   os: EyeForm
   onChange: (eye: 'od' | 'os', field: keyof EyeForm, value: string) => void
+  /** Tiền tố id cho ô SPH (dùng để focus bằng phím tắt). */
+  idPrefix?: string
 }
 
-function EyeInputs({ od, os, onChange }: EyeInputsProps) {
+function EyeInputs({ od, os, onChange, idPrefix }: EyeInputsProps) {
   const rows: Array<{ eye: 'od' | 'os'; label: string; value: EyeForm }> = [
     { eye: 'od', label: 'OD (phải)', value: od },
     { eye: 'os', label: 'OS (trái)', value: os },
@@ -587,6 +599,7 @@ function EyeInputs({ od, os, onChange }: EyeInputsProps) {
           <span className="text-xs font-medium text-slate-600">{row.label}</span>
           <input
             aria-label={`SPH ${row.label}`}
+            id={idPrefix ? `${idPrefix}-${row.eye}-sph` : undefined}
             type="number"
             step="0.25"
             min={-30}
@@ -648,6 +661,64 @@ function formatClockTime(date: Date): string {
     timeZone: 'Asia/Ho_Chi_Minh',
   }).format(date)
 }
+
+interface SaveResult {
+  ok: boolean
+  error?: string
+}
+
+interface RefractionPersistResult {
+  input: RefractionSaveInput | null
+  error?: string
+}
+
+interface OldRxLoadResult {
+  ok: boolean
+  message: string
+}
+
+interface ShareLinkResult {
+  ok: boolean
+  message: string
+}
+
+/** Mở cửa sổ in đồng bộ ngay lúc nhấn phím để tránh popup blocker. */
+function preOpenPrintWindow(): Window | null {
+  if (typeof window === 'undefined') return null
+  const win = window.open('', '_blank', 'width=920,height=1200')
+  if (!win) return null
+  try {
+    win.document.open()
+    win.document.write(
+      '<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>Đang chuẩn bị in…</title></head>' +
+        '<body style="font-family:system-ui,sans-serif;padding:24px;color:#334155">' +
+        'Đang tạo mã QR &amp; chuẩn bị bản in…</body></html>',
+    )
+    win.document.close()
+  } catch {
+    // Không ghi được placeholder thì vẫn dùng cửa sổ này khi in.
+  }
+  return win
+}
+
+function closePrintWindow(win?: Window | null): void {
+  if (win && !win.closed) win.close()
+}
+
+const COMBO_SAVE = { code: 'KeyS', ctrl: true } as const
+const COMBO_COMPLETE = { code: 'Enter', ctrl: true } as const
+const COMBO_PRINT_ALL = { code: 'KeyP', ctrl: true } as const
+const COMBO_PRINT_RECORD = { code: 'KeyI', alt: true } as const
+const COMBO_PRINT_GLASSES = { code: 'KeyK', alt: true } as const
+const COMBO_PRINT_RX = { code: 'KeyP', alt: true } as const
+const COMBO_QR = { code: 'KeyQ', alt: true } as const
+const COMBO_NORMAL_ALL = { code: 'KeyB', alt: true } as const
+const COMBO_COPY_OD = { code: 'KeyO', alt: true } as const
+const COMBO_UNDO = { code: 'KeyU', alt: true } as const
+const COMBO_ADD_DIAGNOSIS = { code: 'KeyG', alt: true } as const
+const COMBO_ADD_MEDICATION = { code: 'KeyM', alt: true } as const
+const COMBO_OLD_RX = { code: 'KeyT', alt: true } as const
+const COMBO_HISTORY = { code: 'KeyH', alt: true } as const
 
 function prismText(power: string, base: PrismBase | ''): string {
   const parsed = parseNumberInput(power)
@@ -1316,10 +1387,11 @@ function newRxRow(): RxRow {
 }
 
 function VisitWorkspace({ encounterId }: { encounterId: string }) {
+  const { showToast } = useToast()
   const [encounter, setEncounter] = useState<EncounterWithId | null>(null)
   const [patient, setPatient] = useState<PatientWithId | null>(null)
   const [form, setForm] = useState<ExamForm | null>(null)
-  const [version, setVersion] = useState(1)
+  const versionRef = useRef(1)
   const [status, setStatus] = useState<EncounterStatus>('in_progress')
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -1328,10 +1400,26 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     typeof navigator === 'undefined' ? true : navigator.onLine,
   )
   const [saving, setSaving] = useState(false)
+  const [smartSaving, setSmartSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [savedAt, setSavedAt] = useState<string | null>(null)
   const [conflict, setConflict] = useState(false)
   const [examUndo, setExamUndo] = useState<EncounterExam | null>(null)
+
+  const [clinicalDirty, setClinicalDirty] = useState(false)
+  const [refractionDirty, setRefractionDirty] = useState(false)
+  const [prescriptionDirty, setPrescriptionDirty] = useState(false)
+
+  const clinicalSectionRef = useRef<HTMLDivElement>(null)
+  const examSectionRef = useRef<HTMLDivElement>(null)
+  const refractionSectionRef = useRef<HTMLDivElement>(null)
+  const prescriptionSectionRef = useRef<HTMLDivElement>(null)
+  const adminSectionRef = useRef<HTMLDivElement>(null)
+
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [completeConfirmOpen, setCompleteConfirmOpen] = useState(false)
+  const [diagnosisFocusTick, setDiagnosisFocusTick] = useState(0)
+  const [rxFocusTick, setRxFocusTick] = useState(0)
 
   const [medicines, setMedicines] = useState<MedicineWithId[]>([])
   const [medicinesError, setMedicinesError] = useState<string | null>(null)
@@ -1388,7 +1476,278 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   const [shareTokens, setShareTokens] = useState<ShareTokenWithId[]>([])
   const [revokingTokenId, setRevokingTokenId] = useState<string | null>(null)
   const [historyItems, setHistoryItems] = useState<ShareTokenHistoryItem[]>([])
-  const [historyOpen, setHistoryOpen] = useState(false)
+
+  const adminDirty =
+    patient !== null &&
+    (adminForm.allergies !== (patient.allergies ?? '') ||
+      adminForm.medicalHistory !== (patient.medicalHistory ?? '') ||
+      adminForm.nationalId !== (patient.nationalId ?? '') ||
+      adminForm.secondaryPhone !== (patient.secondaryPhone ?? '') ||
+      adminForm.address !== (patient.address ?? ''))
+  const visitDirtyState: VisitDirtyState = {
+    admin: adminDirty,
+    clinical: clinicalDirty,
+    refraction: refractionDirty,
+    prescription: prescriptionDirty,
+  }
+  const visitDirty =
+    adminDirty || clinicalDirty || refractionDirty || prescriptionDirty
+  const visitModalOpen = historyOpen || completeConfirmOpen
+
+  function markClinicalDirty() {
+    setClinicalDirty(true)
+  }
+
+  function clearClinicalDirty() {
+    setClinicalDirty(false)
+  }
+
+  function markRefractionDirty() {
+    setRefractionDirty(true)
+  }
+
+  function clearRefractionDirty() {
+    setRefractionDirty(false)
+  }
+
+  function markPrescriptionDirty() {
+    setPrescriptionDirty(true)
+  }
+
+  function clearPrescriptionDirty() {
+    setPrescriptionDirty(false)
+  }
+
+  function blockElement(block: VisitBlock): HTMLElement | null {
+    return document.querySelector<HTMLElement>(
+      `[data-visit-block="${block}"]`,
+    )
+  }
+
+  function scrollToBlock(block: VisitBlock) {
+    const target = blockElement(block)
+    if (!target) return
+    target.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    target.style.outline = '3px solid #14b8a6'
+    target.style.outlineOffset = '2px'
+    window.setTimeout(() => {
+      target.style.outline = ''
+      target.style.outlineOffset = ''
+    }, 600)
+  }
+
+  function focusElement(id: string) {
+    const element = document.getElementById(id)
+    if (element instanceof HTMLElement) element.focus({ preventScroll: true })
+  }
+
+  function jumpToVisitBlock(
+    block: 'clinical' | 'exam' | 'refraction' | 'prescription',
+  ) {
+    const target = document.querySelector<HTMLElement>(
+      `[data-visit-block="${block}"]`,
+    )
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      target.style.outline = '3px solid #14b8a6'
+      target.style.outlineOffset = '2px'
+      window.setTimeout(() => {
+        target.style.outline = ''
+        target.style.outlineOffset = ''
+      }, 600)
+    }
+    if (block === 'clinical') {
+      focusElement('chief-complaint')
+    } else if (block === 'exam') {
+      focusElement('exam-od-first')
+    } else if (block === 'refraction') {
+      const firstOpen = oldRxOpen
+        ? 'old'
+        : objectiveOpen
+          ? 'objective'
+          : subjectiveOpen
+            ? 'subjective'
+            : finalRxOpen
+              ? 'final'
+              : null
+      focusElement(firstOpen ? `refraction-${firstOpen}-od-sph` : 'refraction-old-od-sph')
+    } else {
+      focusElement(rxRows.length > 0 ? 'rx-name-last' : 'rx-add-row')
+    }
+  }
+
+  function jumpToClinicalBlock() {
+    jumpToVisitBlock('clinical')
+  }
+
+  function jumpToExamBlock() {
+    jumpToVisitBlock('exam')
+  }
+
+  function jumpToRefractionBlock() {
+    jumpToVisitBlock('refraction')
+  }
+
+  function jumpToPrescriptionBlock() {
+    jumpToVisitBlock('prescription')
+  }
+
+  function guardVisitShortcut(run: () => void): () => void {
+    return () => {
+      if (visitModalOpen || !form || !encounter) return
+      run()
+    }
+  }
+
+  function runPrintShortcut(run: (win: Window | null) => Promise<void>) {
+    if (visitModalOpen) return
+    if (printingAll || printingRecord || printingPrescription || printingRx) {
+      showToast('Đang in, vui lòng chờ…', 'info')
+      return
+    }
+    const win = preOpenPrintWindow()
+    showToast('Đang tạo mã QR & mở cửa sổ in…', 'info')
+    void run(win).catch(() => closePrintWindow(win))
+  }
+
+  useShortcutModal(visitModalOpen)
+
+  // Các handler dưới đây chỉ chạy khi keydown (không chạy trong render);
+  // ref chỉ được đọc bên trong handler/async, không phải lúc render.
+  /* oxlint-disable react/refs */
+  useShortcuts('visit', {
+    'visit.save': guardVisitShortcut(() => {
+      void handleSmartSave()
+    }),
+    'visit.complete': guardVisitShortcut(() => {
+      if (status === 'completed' || status === 'cancelled') {
+        showToast('Lượt khám đã kết thúc, không thể hoàn tất lại.', 'info')
+        return
+      }
+      setCompleteConfirmOpen(true)
+    }),
+    'visit.printAll': guardVisitShortcut(() => {
+      runPrintShortcut((win) => handlePrintAll(win))
+    }),
+    'visit.section1': guardVisitShortcut(jumpToClinicalBlock),
+    'visit.section2': guardVisitShortcut(jumpToExamBlock),
+    'visit.section3': guardVisitShortcut(jumpToRefractionBlock),
+    'visit.section4': guardVisitShortcut(jumpToPrescriptionBlock),
+    'visit.normalAll': guardVisitShortcut(() => {
+      setAllExamNormal()
+      showToast(
+        'Đã đánh dấu tất cả bình thường. Nhấn Alt+U để hoàn tác.',
+        'success',
+      )
+    }),
+    'visit.copyOdToOs': guardVisitShortcut(() => {
+      if (copyAllOdToOs()) {
+        showToast('Đã chép OD → OS. Nhấn Alt+U để hoàn tác.', 'success')
+      }
+    }),
+    'visit.undo': guardVisitShortcut(() => {
+      if (!examUndo) {
+        showToast('Không có thao tác khám nào để hoàn tác.', 'info')
+        return
+      }
+      undoExamCopy()
+      showToast('Đã hoàn tác thay đổi khám.', 'success')
+    }),
+    'visit.addDiagnosis': guardVisitShortcut(() => {
+      addDiagnosis()
+      setDiagnosisFocusTick((tick) => tick + 1)
+      showToast('Đã thêm dòng chẩn đoán.', 'success')
+    }),
+    'visit.addMedication': guardVisitShortcut(() => {
+      addRxRow()
+      setRxFocusTick((tick) => tick + 1)
+      showToast('Đã thêm dòng thuốc.', 'success')
+    }),
+    'visit.history': guardVisitShortcut(() => {
+      if (historyItems.length === 0) {
+        showToast('Chưa có lịch sử khám cũ.', 'info')
+        return
+      }
+      setHistoryOpen(true)
+    }),
+    'visit.oldRx': guardVisitShortcut(() => {
+      void handleLoadOldRx().then((result) => {
+        showToast(result.message, result.ok ? 'success' : 'info')
+      })
+    }),
+    'visit.toggleRefraction': guardVisitShortcut(() => {
+      const allOpen = oldRxOpen && objectiveOpen && subjectiveOpen
+      setOldRxOpen(!allOpen)
+      setObjectiveOpen(!allOpen)
+      setSubjectiveOpen(!allOpen)
+      showToast(
+        allOpen ? 'Đã thu gọn 3 tầng khúc xạ phụ.' : 'Đã mở 3 tầng khúc xạ phụ.',
+        'info',
+      )
+    }),
+    'visit.printRecord': guardVisitShortcut(() => {
+      runPrintShortcut((win) => handlePrintMedicalRecord(win))
+    }),
+    'visit.printGlasses': guardVisitShortcut(() => {
+      runPrintShortcut((win) => handlePrintRx(win))
+    }),
+    'visit.printRx': guardVisitShortcut(() => {
+      runPrintShortcut((win) => handlePrintPrescription(win))
+    }),
+    'visit.qr': guardVisitShortcut(() => {
+      void handleCopyShareLink().then((result) => {
+        showToast(result.message, result.ok ? 'success' : 'error')
+      })
+    }),
+  })
+  /* oxlint-enable react/refs */
+
+  useEffect(() => {
+    if (!visitModalOpen) return
+    function lockBackground(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        setCompleteConfirmOpen(false)
+        setHistoryOpen(false)
+        return
+      }
+      const helpCombo =
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        event.code === 'Slash'
+      if (helpCombo) return
+      // Modal/drawer mở: chặn mọi phím nền, chỉ nhận Esc và Ctrl+/.
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }
+    window.addEventListener('keydown', lockBackground, true)
+    return () => window.removeEventListener('keydown', lockBackground, true)
+  }, [visitModalOpen])
+
+  useEffect(() => {
+    if (diagnosisFocusTick === 0) return
+    const inputs = document.querySelectorAll<HTMLInputElement>(
+      'input[aria-label^="Tên chẩn đoán"]',
+    )
+    const last = inputs[inputs.length - 1]
+    if (last) {
+      last.focus()
+      last.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }
+  }, [diagnosisFocusTick])
+
+  useEffect(() => {
+    if (rxFocusTick === 0) return
+    const inputs = document.querySelectorAll<HTMLInputElement>(
+      'input[aria-label^="Tên thuốc"]',
+    )
+    const last = inputs[inputs.length - 1]
+    if (last) {
+      last.focus()
+      last.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }
+  }, [rxFocusTick])
 
   useEffect(() => {
     let cancelled = false
@@ -1451,8 +1810,9 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         }
         setEncounter(found)
         setForm(formFromEncounter(found))
-        setVersion(found.version ?? 1)
+        versionRef.current = found.version ?? 1
         setStatus(found.status)
+        clearClinicalDirty()
         const foundPatient = await getPatient(found.patientId)
         if (!cancelled) {
           setPatient(foundPatient)
@@ -1489,12 +1849,14 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                 savedRx.finalRx?.prism?.od || savedRx.finalRx?.prism?.os,
               ),
             )
+            clearRefractionDirty()
           } else {
             setRefractionVersion(0)
             if (latestRx?.finalRx) {
               setRefraction((current) =>
                 formFromOldFinalRx(latestRx.finalRx, current),
               )
+              markRefractionDirty()
             }
           }
         }
@@ -1541,6 +1903,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         if (!cancelled && prescription) {
           setRxRows(prescription.items.map(rxRowFromItem))
           setGeneralAdvice(prescription.generalAdvice ?? '')
+          clearPrescriptionDirty()
         }
       })
       .catch(() => {
@@ -1552,10 +1915,12 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   }, [encounterId])
 
   function updateForm<K extends keyof ExamForm>(key: K, value: ExamForm[K]) {
+    markClinicalDirty()
     setForm((current) => (current ? { ...current, [key]: value } : current))
   }
 
   function updateVa(key: keyof VisualAcuity, value: string) {
+    markClinicalDirty()
     setForm((current) => {
       if (!current) return current
       const va: VisualAcuity = { ...current.va, [key]: value }
@@ -1575,6 +1940,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     field: keyof EyeFindings,
     value: string,
   ) {
+    markClinicalDirty()
     setForm((current) =>
       current
         ? {
@@ -1589,6 +1955,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   }
 
   function updateOtherFindings(value: string) {
+    markClinicalDirty()
     setForm((current) =>
       current
         ? { ...current, exam: { ...current.exam, otherFindings: value } }
@@ -1598,12 +1965,13 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
 
   function applyExamCopy(nextExam: EncounterExam) {
     if (!form) return
+    markClinicalDirty()
     setExamUndo(form.exam)
     setForm((current) => (current ? { ...current, exam: nextExam } : current))
   }
 
-  function copyAllOdToOs() {
-    if (!form) return
+  function copyAllOdToOs(): boolean {
+    if (!form) return false
     const { od, os } = form.exam
     const osHasDifferent = EXAM_FIELDS.some(
       (field) => os[field.key].trim() !== '' && os[field.key] !== od[field.key],
@@ -1615,9 +1983,10 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         'Mắt trái (OS) đã có dữ liệu khác. Ghi đè toàn bộ OS bằng OD?',
       )
     ) {
-      return
+      return false
     }
     applyExamCopy({ ...form.exam, os: { ...od } })
+    return true
   }
 
   function copyExamField(field: keyof EyeFindings) {
@@ -1639,6 +2008,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
 
   function undoExamCopy() {
     if (examUndo) {
+      markClinicalDirty()
       setForm((current) =>
         current ? { ...current, exam: examUndo } : current,
       )
@@ -1669,6 +2039,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   }
 
   function updateDiagnosis(index: number, patch: Partial<Diagnosis>) {
+    markClinicalDirty()
     setForm((current) =>
       current
         ? {
@@ -1682,6 +2053,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   }
 
   function addDiagnosis() {
+    markClinicalDirty()
     setForm((current) =>
       current
         ? {
@@ -1696,6 +2068,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   }
 
   function removeDiagnosis(index: number) {
+    markClinicalDirty()
     setForm((current) =>
       current
         ? {
@@ -1709,12 +2082,14 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   }
 
   function updateRxRow(lineId: string, patch: Partial<RxRow>) {
+    markPrescriptionDirty()
     setRxRows((current) =>
       current.map((row) => (row.lineId === lineId ? { ...row, ...patch } : row)),
     )
   }
 
   function handleRxNameChange(lineId: string, value: string) {
+    markPrescriptionDirty()
     const normalized = normalizeSearchName(value)
     const medicine = medicines.find(
       (item) => normalizeSearchName(item.name) === normalized,
@@ -1741,7 +2116,18 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   }
 
   function removeRxRow(lineId: string) {
+    markPrescriptionDirty()
     setRxRows((current) => removePrescriptionLine(current, lineId))
+  }
+
+  function addRxRow() {
+    markPrescriptionDirty()
+    setRxRows((current) => [...current, newRxRow()])
+  }
+
+  function updateGeneralAdvice(value: string) {
+    markPrescriptionDirty()
+    setGeneralAdvice(value)
   }
 
   function buildPatch(current: ExamForm): EncounterPatch {
@@ -1786,37 +2172,44 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   async function persist(
     patch: EncounterPatch,
     nextStatus?: EncounterStatus,
-  ): Promise<boolean> {
-    if (!encounter) return false
+  ): Promise<SaveResult> {
+    if (!encounter) return { ok: false, error: 'Chưa tải được lượt khám.' }
     if (!online) {
-      setSaveError(
-        'Mất kết nối mạng — hệ thống tạm dừng, vui lòng kết nối lại.',
-      )
-      return false
+      const message =
+        'Mất kết nối mạng — hệ thống tạm dừng, vui lòng kết nối lại.'
+      setSaveError(message)
+      return { ok: false, error: message }
     }
     setSaving(true)
     setSaveError(null)
     setConflict(false)
     try {
-      const updated = await saveEncounter(encounter.id, patch, version)
+      const updated = await saveEncounter(
+        encounter.id,
+        patch,
+        versionRef.current,
+      )
       setEncounter(updated)
-      setVersion(updated.version)
+      versionRef.current = updated.version
       if (nextStatus) setStatus(nextStatus)
       setSavedAt(savedLabel())
-      return true
+      return { ok: true }
     } catch (error) {
       if (error instanceof ClinicError && error.code === 'version_conflict') {
         setConflict(true)
       }
-      setSaveError(errorMessage(error, 'Không lưu được hồ sơ.'))
-      return false
+      const message = errorMessage(error, 'Không lưu được hồ sơ.')
+      setSaveError(message)
+      return { ok: false, error: message }
     } finally {
       setSaving(false)
     }
   }
 
-  async function handleSaveAdmin() {
-    if (!patient) return
+  async function handleSaveAdmin(): Promise<SaveResult> {
+    if (!patient) {
+      return { ok: false, error: 'Chưa tải được hồ sơ bệnh nhân.' }
+    }
     setAdminSaving(true)
     setAdminError(null)
     setAdminMessage(null)
@@ -1830,15 +2223,21 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       })
       setPatient(updated)
       setAdminMessage('Đã lưu hành chính bệnh nhân.')
+      return { ok: true }
     } catch (error) {
-      setAdminError(errorMessage(error, 'Không lưu được hành chính bệnh nhân.'))
+      const message = errorMessage(
+        error,
+        'Không lưu được hành chính bệnh nhân.',
+      )
+      setAdminError(message)
+      return { ok: false, error: message }
     } finally {
       setAdminSaving(false)
     }
   }
 
-  async function handleSave() {
-    if (!form) return
+  async function handleSave(): Promise<SaveResult> {
+    if (!form) return { ok: false, error: 'Chưa tải được hồ sơ.' }
     const iopOd = form.iopOd.trim() === '' ? null : Number(form.iopOd)
     const iopOs = form.iopOs.trim() === '' ? null : Number(form.iopOs)
     const vitalsErrors = validateEncounterVitals({
@@ -1846,28 +2245,39 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       iop: { od: iopOd, os: iopOs },
     })
     if (Object.keys(vitalsErrors).length > 0) {
-      setSaveError(vitalsErrors.va ?? vitalsErrors.iop ?? 'Dữ liệu chưa hợp lệ.')
-      return
+      const message =
+        vitalsErrors.va ?? vitalsErrors.iop ?? 'Dữ liệu chưa hợp lệ.'
+      setSaveError(message)
+      return { ok: false, error: message }
     }
     if (form.weightKg.trim() !== '' && !isValidWeightKg(Number(form.weightKg))) {
-      setSaveError('Cân nặng phải > 0 và ≤ 250 kg (tối đa 1 chữ số thập phân).')
-      return
+      const message =
+        'Cân nặng phải > 0 và ≤ 250 kg (tối đa 1 chữ số thập phân).'
+      setSaveError(message)
+      return { ok: false, error: message }
     }
-    await persist(buildPatch(form))
+    const result = await persist(buildPatch(form))
+    if (result.ok) clearClinicalDirty()
+    return result
   }
 
-  async function handleComplete() {
-    if (!form || !encounter) return
+  async function handleComplete(): Promise<SaveResult> {
+    if (!form || !encounter) {
+      return { ok: false, error: 'Chưa tải được lượt khám.' }
+    }
     const diagnoses = form.diagnoses.filter(
       (item) => item.name.trim().length >= 2,
     )
     if (form.chiefComplaint.trim() === '') {
-      setSaveError('Cần nhập lý do khám trước khi hoàn tất.')
-      return
+      const message = 'Cần nhập lý do khám trước khi hoàn tất.'
+      setSaveError(message)
+      return { ok: false, error: message }
     }
     if (diagnoses.length === 0) {
-      setSaveError('Cần ít nhất 1 chẩn đoán (tên ≥ 2 ký tự) trước khi hoàn tất.')
-      return
+      const message =
+        'Cần ít nhất 1 chẩn đoán (tên ≥ 2 ký tự) trước khi hoàn tất.'
+      setSaveError(message)
+      return { ok: false, error: message }
     }
 
     const iopOd = form.iopOd.trim() === '' ? null : Number(form.iopOd)
@@ -1877,15 +2287,27 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       iop: { od: iopOd, os: iopOs },
     })
     if (Object.keys(vitalsErrors).length > 0) {
-      setSaveError(vitalsErrors.va ?? vitalsErrors.iop ?? 'Dữ liệu chưa hợp lệ.')
-      return
+      const message =
+        vitalsErrors.va ?? vitalsErrors.iop ?? 'Dữ liệu chưa hợp lệ.'
+      setSaveError(message)
+      return { ok: false, error: message }
     }
     if (form.weightKg.trim() !== '' && !isValidWeightKg(Number(form.weightKg))) {
-      setSaveError('Cân nặng phải > 0 và ≤ 250 kg (tối đa 1 chữ số thập phân).')
-      return
+      const message =
+        'Cân nặng phải > 0 và ≤ 250 kg (tối đa 1 chữ số thập phân).'
+      setSaveError(message)
+      return { ok: false, error: message }
     }
 
-    await persist({ ...buildPatch(form), status: 'completed' }, 'completed')
+    const result = await persist(
+      { ...buildPatch(form), status: 'completed' },
+      'completed',
+    )
+    if (result.ok) {
+      clearClinicalDirty()
+      showToast('Đã hoàn tất ca khám.', 'success')
+    }
+    return result
   }
 
   async function handleCancel() {
@@ -1907,10 +2329,11 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       }
       setEncounter(found)
       setForm(formFromEncounter(found))
-      setVersion(found.version ?? 1)
+      versionRef.current = found.version ?? 1
       setStatus(found.status)
       setConflict(false)
       setSaveError(null)
+      clearClinicalDirty()
     } catch (error) {
       setSaveError(errorMessage(error, 'Không tải lại được hồ sơ.'))
     }
@@ -1920,6 +2343,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     key: K,
     value: RefractionForm[K],
   ) {
+    markRefractionDirty()
     setRefraction((current) => ({ ...current, [key]: value }))
   }
 
@@ -1936,32 +2360,41 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     field: keyof EyeForm,
     value: string,
   ) {
+    markRefractionDirty()
     setRefraction((current) => ({
       ...current,
       [eye]: { ...current[eye], [field]: value },
     }))
   }
 
-  async function handleLoadOldRx() {
-    if (!encounter) return
+  async function handleLoadOldRx(): Promise<OldRxLoadResult> {
+    if (!encounter) {
+      return { ok: false, message: 'Chưa tải được lượt khám.' }
+    }
     setRefractionMessage(null)
     try {
       const latest = await getOldRx(encounter.patientId)
       if (!latest?.finalRx) {
+        const message = 'Chưa có đơn kính cũ'
         setRefractionMessage('Chưa có đơn kính cũ để tải.')
-        return
+        return { ok: false, message }
       }
       setRefraction((current) => formFromOldFinalRx(latest.finalRx, current))
-      setRefractionMessage(
-        `Đã tải Old Rx từ lần khám ${latest.visitDate}.`,
-      )
+      markRefractionDirty()
+      const message = `Đã tải Old Rx từ lần khám ${formatPrintDate(latest.visitDate)}`
+      setRefractionMessage(`${message}.`)
+      return { ok: true, message }
     } catch (error) {
-      setRefractionError(errorMessage(error, 'Không tải được Old Rx.'))
+      const message = errorMessage(error, 'Không tải được Old Rx.')
+      setRefractionError(message)
+      return { ok: false, message }
     }
   }
 
-  function validateAndBuildRx(): RefractionSaveInput | null {
-    if (!encounter) return null
+  function validateAndBuildRx(): RefractionPersistResult {
+    if (!encounter) {
+      return { input: null, error: 'Chưa tải được lượt khám.' }
+    }
     const input = refractionSaveInputFromForm(
       refraction,
       encounter.patientId,
@@ -1973,9 +2406,9 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     const first = Object.values(errors)[0]
     if (first) {
       setRefractionError(first)
-      return null
+      return { input: null, error: first }
     }
-    return input
+    return { input }
   }
 
   async function syncBcvaFromFinalRx(input: RefractionSaveInput) {
@@ -1986,10 +2419,10 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       const updated = await saveEncounter(
         encounter.id,
         { va: result.va },
-        version,
+        versionRef.current,
       )
       setEncounter(updated)
-      setVersion(updated.version)
+      versionRef.current = updated.version
       setStatus(updated.status)
       setForm((current) =>
         current ? { ...current, va: result.va } : current,
@@ -2005,6 +2438,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     const value =
       side === 'od' ? refraction.finalVaOd.trim() : refraction.finalVaOs.trim()
     if (value === '') return
+    markClinicalDirty()
     setForm((current) => {
       if (!current) return current
       return {
@@ -2018,16 +2452,19 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     })
   }
 
-  async function persistRefraction(): Promise<RefractionSaveInput | null> {
-    if (!encounter) return null
-    if (!online) {
-      setRefractionError(
-        'Mất kết nối mạng — hệ thống tạm dừng, vui lòng kết nối lại.',
-      )
-      return null
+  async function persistRefraction(): Promise<RefractionPersistResult> {
+    if (!encounter) {
+      return { input: null, error: 'Chưa tải được lượt khám.' }
     }
-    const input = validateAndBuildRx()
-    if (!input) return null
+    if (!online) {
+      const message =
+        'Mất kết nối mạng — hệ thống tạm dừng, vui lòng kết nối lại.'
+      setRefractionError(message)
+      return { input: null, error: message }
+    }
+    const built = validateAndBuildRx()
+    if (!built.input) return built
+    const input = built.input
     const warnings = refractionWarnings(
       refractionValidationInputFromForm(refraction, input),
     )
@@ -2064,20 +2501,23 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       if (Object.keys(warnings).length > 0) {
         setRefractionMessage(Object.values(warnings).join(' '))
       }
-      return input
+      clearRefractionDirty()
+      return { input }
     } catch (error) {
       if (error instanceof ClinicError && error.code === 'version_conflict') {
         setRefractionConflict(true)
       }
-      setRefractionError(errorMessage(error, 'Không lưu được khúc xạ.'))
-      return null
+      const message = errorMessage(error, 'Không lưu được khúc xạ.')
+      setRefractionError(message)
+      return { input: null, error: message }
     } finally {
       setRefractionSaving(false)
     }
   }
 
-  async function handleSaveRefraction() {
-    await persistRefraction()
+  async function handleSaveRefraction(): Promise<SaveResult> {
+    const result = await persistRefraction()
+    return { ok: result.input !== null, error: result.error }
   }
 
   async function reloadRefraction() {
@@ -2092,6 +2532,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       }
       setRefractionConflict(false)
       setRefractionError(null)
+      clearRefractionDirty()
     } catch (error) {
       setRefractionError(errorMessage(error, 'Không tải lại được khúc xạ.'))
     }
@@ -2290,14 +2731,21 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     }
   }
 
-  async function handlePrintMedicalRecord() {
-    if (!encounter || !form) return
+  async function handlePrintMedicalRecord(
+    preOpenedWindow?: Window | null,
+  ) {
+    if (!encounter || !form) {
+      closePrintWindow(preOpenedWindow)
+      return
+    }
     setPrintError(null)
     if (!online) {
+      closePrintWindow(preOpenedWindow)
       setPrintError('Cần kết nối mạng để tạo mã QR và in bệnh án.')
       return
     }
     if (!clinicInfo) {
+      closePrintWindow(preOpenedWindow)
       setPrintError(
         clinicInfoError ??
           'Chưa có thông tin phòng khám — không in bệnh án thiếu header.',
@@ -2305,6 +2753,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       return
     }
     setPrintingRecord(true)
+    let windowConsumed = false
     try {
       const glasses = await resolveGlassesForPrint()
       const token = await ensureShareTokenForPrint(glasses?.finalRx ?? null)
@@ -2353,7 +2802,8 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         expiresAt: token.expiresAt,
         tokenTtlDays: token.ttlDays,
       }
-      const opened = await printMedicalRecord(data)
+      const opened = await printMedicalRecord(data, { preOpenedWindow })
+      windowConsumed = opened
       if (!opened) {
         setPrintError(
           'Trình duyệt chặn cửa sổ in. Cho phép popup rồi thử lại.',
@@ -2362,18 +2812,24 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     } catch (error) {
       setPrintError(errorMessage(error, 'Không in được bệnh án.'))
     } finally {
+      if (!windowConsumed) closePrintWindow(preOpenedWindow)
       setPrintingRecord(false)
     }
   }
 
-  async function handlePrintPrescription() {
-    if (!encounter || !form) return
+  async function handlePrintPrescription(preOpenedWindow?: Window | null) {
+    if (!encounter || !form) {
+      closePrintWindow(preOpenedWindow)
+      return
+    }
     setPrintError(null)
     if (!online) {
+      closePrintWindow(preOpenedWindow)
       setPrintError('Cần kết nối mạng để tạo mã QR và in đơn thuốc.')
       return
     }
     if (!clinicInfo) {
+      closePrintWindow(preOpenedWindow)
       setPrintError(
         clinicInfoError ??
           'Chưa có thông tin phòng khám — không in đơn thiếu header.',
@@ -2381,6 +2837,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       return
     }
     setPrintingPrescription(true)
+    let windowConsumed = false
     try {
       const glasses = await resolveGlassesForPrint()
       const token = await ensureShareTokenForPrint(glasses?.finalRx ?? null)
@@ -2406,7 +2863,8 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         expiresAt: token.expiresAt,
         tokenTtlDays: token.ttlDays,
       }
-      const opened = await printPrescription(data)
+      const opened = await printPrescription(data, { preOpenedWindow })
+      windowConsumed = opened
       if (!opened) {
         setPrintError(
           'Trình duyệt chặn cửa sổ in. Cho phép popup rồi thử lại.',
@@ -2415,6 +2873,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     } catch (error) {
       setPrintError(errorMessage(error, 'Không in được đơn thuốc.'))
     } finally {
+      if (!windowConsumed) closePrintWindow(preOpenedWindow)
       setPrintingPrescription(false)
     }
   }
@@ -2453,6 +2912,14 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   async function handleRevokeToken(tokenId: string) {
     setShareError(null)
     setShareMessage(null)
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm(
+        'Thu hồi link QR này? Mã QR trên giấy đã in sẽ mất hiệu lực ngay lập tức.',
+      )
+    ) {
+      return
+    }
     if (!online) {
       setShareError('Cần kết nối mạng để thu hồi link tra cứu.')
       return
@@ -2474,31 +2941,42 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     }
   }
 
-  async function handleCopyShareLink() {
-    if (!encounter) return
+  async function handleCopyShareLink(): Promise<ShareLinkResult> {
+    if (!encounter) {
+      return { ok: false, message: 'Chưa tải được lượt khám.' }
+    }
     setShareError(null)
     setShareMessage(null)
     if (!online) {
-      setShareError('Cần kết nối mạng để tạo/gia hạn link QR.')
-      return
+      const message = 'Cần kết nối mạng để tạo/gia hạn link QR.'
+      setShareError(message)
+      return { ok: false, message }
     }
     if (tokenDays === 90 && !hasRefractionData) {
-      setShareError('Gói 90 ngày chỉ dành cho lượt khám đã có đơn kính.')
-      return
+      const message = 'Gói 90 ngày chỉ dành cho lượt khám đã có đơn kính.'
+      setShareError(message)
+      return { ok: false, message }
     }
     setSharing(true)
     try {
       let finalRx: FinalRefraction | null = null
       if (hasRefractionFormData(refraction)) {
-        const input = await persistRefraction()
-        if (!input) return
-        finalRx = input.finalRx
+        const savedRefraction = await persistRefraction()
+        if (!savedRefraction.input) {
+          return {
+            ok: false,
+            message: savedRefraction.error ?? 'Không lưu được khúc xạ.',
+          }
+        }
+        finalRx = savedRefraction.input.finalRx
       } else if (encounter.hasRefraction) {
         const saved = await getRefraction(encounter.id).catch(() => null)
         finalRx = saved?.finalRx ?? null
       }
       const payload = buildSharePayload(finalRx)
-      if (!payload) return
+      if (!payload) {
+        return { ok: false, message: 'Chưa đủ dữ liệu để tạo link QR.' }
+      }
       const history = await listRxHistory(
         encounter.patientId,
         encounter.visitDate,
@@ -2522,32 +3000,50 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
           : `Đã tạo link QR hiệu lực ${tokenDays} ngày — copy thủ công bên dưới.`,
       )
       await refreshShareTokens()
+      return {
+        ok: true,
+        message: copied
+          ? `Đã copy link QR (${tokenDays} ngày)`
+          : `Đã tạo link QR (${tokenDays} ngày) — copy thủ công bên dưới.`,
+      }
     } catch (error) {
-      setShareError(errorMessage(error, 'Không tạo được link QR.'))
+      const message = errorMessage(error, 'Không tạo được link QR.')
+      setShareError(message)
+      return { ok: false, message }
     } finally {
       setSharing(false)
     }
   }
 
-  async function handlePrintRx() {
-    if (!encounter) return
+  async function handlePrintRx(preOpenedWindow?: Window | null) {
+    if (!encounter) {
+      closePrintWindow(preOpenedWindow)
+      return
+    }
     setRefractionError(null)
     setRefractionMessage(null)
     if (!online) {
+      closePrintWindow(preOpenedWindow)
       setRefractionError('Cần kết nối mạng để tạo/gia hạn link QR và in đơn.')
       return
     }
     if (!clinicInfo) {
+      closePrintWindow(preOpenedWindow)
       setRefractionError(
         clinicInfoError ??
           'Chưa có thông tin phòng khám — không in đơn kính thiếu header.',
       )
       return
     }
-    const input = await persistRefraction()
-    if (!input) return
+    const savedRefraction = await persistRefraction()
+    if (!savedRefraction.input) {
+      closePrintWindow(preOpenedWindow)
+      return
+    }
+    const input = savedRefraction.input
 
     setPrintingRx(true)
+    let windowConsumed = false
     try {
       const payload = buildSharePayload(input.finalRx)
       if (!payload) return
@@ -2603,7 +3099,8 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         expiresAt,
         tokenTtlDays: token.ttlDays,
       }
-      const opened = await printGlassesRx(data)
+      const opened = await printGlassesRx(data, { preOpenedWindow })
+      windowConsumed = opened
       if (!opened) {
         setRefractionError(
           'Trình duyệt chặn cửa sổ in. Cho phép popup rồi thử lại.',
@@ -2612,18 +3109,24 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     } catch (error) {
       setRefractionError(errorMessage(error, 'Không in được đơn kính.'))
     } finally {
+      if (!windowConsumed) closePrintWindow(preOpenedWindow)
       setPrintingRx(false)
     }
   }
 
-  async function handlePrintAll() {
-    if (!encounter || !form) return
+  async function handlePrintAll(preOpenedWindow?: Window | null) {
+    if (!encounter || !form) {
+      closePrintWindow(preOpenedWindow)
+      return
+    }
     setPrintError(null)
     if (!online) {
+      closePrintWindow(preOpenedWindow)
       setPrintError('Cần kết nối mạng để tạo mã QR và in trọn bộ.')
       return
     }
     if (!clinicInfo) {
+      closePrintWindow(preOpenedWindow)
       setPrintError(
         clinicInfoError ??
           'Chưa có thông tin phòng khám — không in hồ sơ thiếu header.',
@@ -2631,6 +3134,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       return
     }
     setPrintingAll(true)
+    let windowConsumed = false
     try {
       const glasses = await resolveGlassesForPrint()
       const token = await ensureShareTokenForPrint(glasses?.finalRx ?? null)
@@ -2745,7 +3249,9 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       const opened = await printSections(
         sections,
         `Hồ sơ lượt khám — ${encounter.patientSnapshot.fullName}`,
+        { preOpenedWindow },
       )
+      windowConsumed = opened
       if (!opened) {
         setPrintError(
           'Trình duyệt chặn cửa sổ in. Cho phép popup rồi thử lại.',
@@ -2754,57 +3260,54 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     } catch (error) {
       setPrintError(errorMessage(error, 'Không in được trọn bộ hồ sơ.'))
     } finally {
+      if (!windowConsumed) closePrintWindow(preOpenedWindow)
       setPrintingAll(false)
     }
   }
 
-  async function handleSavePrescription() {
+  async function handleSavePrescription(): Promise<SaveResult> {
+    const fail = (message: string): SaveResult => {
+      setRxError(message)
+      return { ok: false, error: message }
+    }
     setRxError(null)
     if (!online) {
-      setRxError(
+      return fail(
         'Mất kết nối mạng — hệ thống tạm dừng, vui lòng kết nối lại.',
       )
-      return
     }
     const parsedWeight =
       form && form.weightKg.trim() !== '' ? Number(form.weightKg) : null
     if (parsedWeight !== null && !isValidWeightKg(parsedWeight)) {
-      setRxError('Cân nặng phải > 0 và ≤ 250 kg (tối đa 1 chữ số thập phân).')
-      return
+      return fail(
+        'Cân nặng phải > 0 và ≤ 250 kg (tối đa 1 chữ số thập phân).',
+      )
     }
     const weightError = validatePrescriptionWeight(
       snapshot.dob,
       parsedWeight,
     )
-    if (weightError) {
-      setRxError(weightError)
-      return
-    }
+    if (weightError) return fail(weightError)
 
     const items: PrescriptionItem[] = []
     for (const row of rxRows) {
       const name = row.name.trim()
       if (name === '') continue
       if (name.length < 2 || name.length > 150) {
-        setRxError('Tên thuốc cần 2–150 ký tự.')
-        return
+        return fail('Tên thuốc cần 2–150 ký tự.')
       }
       if (row.dosage.trim() === '') {
-        setRxError(`Thuốc "${name}" thiếu liều dùng.`)
-        return
+        return fail(`Thuốc "${name}" thiếu liều dùng.`)
       }
       if (row.frequency.trim() === '') {
-        setRxError(`Thuốc "${name}" thiếu tần suất.`)
-        return
+        return fail(`Thuốc "${name}" thiếu tần suất.`)
       }
       if (row.unit.trim() === '') {
-        setRxError(`Thuốc "${name}" thiếu đơn vị.`)
-        return
+        return fail(`Thuốc "${name}" thiếu đơn vị.`)
       }
       const quantity = Number(row.quantity)
       if (!Number.isFinite(quantity) || quantity <= 0 || quantity > 999) {
-        setRxError(`Thuốc "${name}" cần số lượng > 0 và ≤ 999.`)
-        return
+        return fail(`Thuốc "${name}" cần số lượng > 0 và ≤ 999.`)
       }
       let durationDays = 0
       if (row.durationDays.trim() !== '') {
@@ -2814,8 +3317,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
           durationDays < 1 ||
           durationDays > 365
         ) {
-          setRxError(`Thuốc "${name}" cần số ngày 1–365.`)
-          return
+          return fail(`Thuốc "${name}" cần số ngày 1–365.`)
         }
       }
 
@@ -2839,17 +3341,67 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       // Lưu cân nặng lên encounter trước để Rules kiểm tra khi ghi đơn.
       if (form && parsedWeight !== encounter?.weightKg) {
         const saved = await persist({ weightKg: parsedWeight })
-        if (!saved) {
-          setRxError('Không lưu được cân nặng trước khi kê đơn.')
-          return
+        if (!saved.ok) {
+          return fail('Không lưu được cân nặng trước khi kê đơn.')
         }
       }
       await savePrescription(encounterId, items, generalAdvice)
       setRxSavedAt(`Đã lưu đơn lúc ${formatClockTime(new Date())}`)
+      clearPrescriptionDirty()
+      return { ok: true }
     } catch (error) {
-      setRxError(errorMessage(error, 'Không lưu được đơn thuốc.'))
+      return fail(errorMessage(error, 'Không lưu được đơn thuốc.'))
     } finally {
       setRxSaving(false)
+    }
+  }
+
+  async function handleSmartSave(): Promise<void> {
+    if (!form || !encounter) return
+    if (
+      saving ||
+      smartSaving ||
+      adminSaving ||
+      refractionSaving ||
+      rxSaving
+    ) {
+      showToast('Đang lưu, vui lòng chờ…', 'info')
+      return
+    }
+    const plan = visitSavePlan(visitDirtyState)
+    if (plan.length === 0) {
+      showToast('Không có thay đổi cần lưu.', 'info')
+      return
+    }
+    setSmartSaving(true)
+    const savedBlocks: VisitBlock[] = []
+    try {
+      for (const block of plan) {
+        let result: SaveResult
+        if (block === 'admin') {
+          result = await handleSaveAdmin()
+        } else if (block === 'clinical') {
+          result = await handleSave()
+        } else if (block === 'refraction') {
+          result = await handleSaveRefraction()
+        } else {
+          result = await handleSavePrescription()
+        }
+        if (!result.ok) {
+          showToast(
+            `Không lưu được ${VISIT_BLOCK_LABELS[block]}: ${
+              result.error ?? 'dữ liệu chưa hợp lệ.'
+            }`,
+            'error',
+          )
+          scrollToBlock(block)
+          return
+        }
+        savedBlocks.push(block)
+      }
+      showToast(formatVisitSavedMessage(savedBlocks, new Date()), 'success')
+    } finally {
+      setSmartSaving(false)
     }
   }
 
@@ -2895,7 +3447,10 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   }
 
   return (
-    <section className="space-y-5">
+    <section
+      className="space-y-5"
+      data-shortcut-dirty={visitDirty ? 'true' : 'false'}
+    >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <p className="text-xs font-semibold uppercase tracking-widest text-teal-700">
@@ -2919,9 +3474,12 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
             <button
               type="button"
               onClick={() => setHistoryOpen(true)}
+              title="Mở lịch sử khám cũ (Alt+H)"
+              aria-keyshortcuts="Alt+H"
               className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
             >
               Lịch sử khám cũ
+              <KbdHint combo={COMBO_HISTORY} className="ml-1.5" />
             </button>
           )}
           <span
@@ -2963,7 +3521,11 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       )}
 
       {patient && (
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+        <div
+          ref={adminSectionRef}
+          data-visit-block="admin"
+          className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-base font-semibold text-slate-900">
               Hành chính bệnh nhân
@@ -3067,9 +3629,12 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                 type="button"
                 onClick={() => void handleSaveAdmin()}
                 disabled={adminSaving || !online}
+                title="Lưu hành chính bệnh nhân (Ctrl+S lưu mọi khối có thay đổi)"
+                aria-keyshortcuts="Control+S"
                 className="rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:bg-slate-300"
               >
                 {adminSaving ? 'Đang lưu…' : 'Lưu hành chính'}
+                <KbdHint combo={COMBO_SAVE} className="ml-1.5" />
               </button>
             </div>
           )}
@@ -3110,7 +3675,11 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         </p>
       )}
 
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+      <div
+        ref={clinicalSectionRef}
+        data-visit-block="clinical"
+        className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5"
+      >
         <h2 className="text-base font-semibold text-slate-900">
           Khám lâm sàng
         </h2>
@@ -3350,7 +3919,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
             ) : null}
           </div>
 
-          <div>
+          <div ref={examSectionRef} data-visit-block="exam">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-sm font-semibold text-slate-800">
                 Khám thực thể
@@ -3360,24 +3929,33 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                   <button
                     type="button"
                     onClick={undoExamCopy}
+                    title="Hoàn tác thay đổi khám (Alt+U)"
+                    aria-keyshortcuts="Alt+U"
                     className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-xs font-medium text-amber-800 transition hover:bg-amber-50"
                   >
                     Hoàn tác
+                    <KbdHint combo={COMBO_UNDO} className="ml-1.5" />
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={copyAllOdToOs}
+                  title="Chép toàn bộ OD sang OS (Alt+O)"
+                  aria-keyshortcuts="Alt+O"
                   className="rounded-lg border border-teal-300 bg-white px-2.5 py-1 text-xs font-medium text-teal-800 transition hover:bg-teal-50"
                 >
                   Chép OD → OS
+                  <KbdHint combo={COMBO_COPY_OD} className="ml-1.5" />
                 </button>
                 <button
                   type="button"
                   onClick={setAllExamNormal}
+                  title="Đánh dấu tất cả bình thường (Alt+B)"
+                  aria-keyshortcuts="Alt+B"
                   className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-xs font-medium text-emerald-800 transition hover:bg-emerald-50"
                 >
                   Tất cả bình thường
+                  <KbdHint combo={COMBO_NORMAL_ALL} className="ml-1.5" />
                 </button>
               </div>
             </div>
@@ -3400,6 +3978,11 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                       <td className="py-1 pr-2">
                         <input
                           aria-label={`${field.label} OD`}
+                          id={
+                            field.key === 'eyelidLacrimal'
+                              ? 'exam-od-first'
+                              : undefined
+                          }
                           value={form.exam.od[field.key]}
                           maxLength={500}
                           onChange={(event) =>
@@ -3462,9 +4045,12 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
               <button
                 type="button"
                 onClick={addDiagnosis}
+                title="Thêm dòng chẩn đoán (Alt+G)"
+                aria-keyshortcuts="Alt+G"
                 className="rounded-lg border border-teal-300 bg-white px-2.5 py-1 text-xs font-medium text-teal-800 transition hover:bg-teal-50"
               >
                 + Thêm chẩn đoán
+                <KbdHint combo={COMBO_ADD_DIAGNOSIS} className="ml-1.5" />
               </button>
             </div>
             {form.diagnoses.length === 0 && (
@@ -3637,19 +4223,25 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
             type="button"
             onClick={() => void handleSave()}
             disabled={saving || !online}
+            title="Lưu khối lâm sàng (Ctrl+S lưu mọi khối có thay đổi)"
+            aria-keyshortcuts="Control+S"
             className="rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:bg-slate-300"
           >
             {saving ? 'Đang lưu…' : 'Lưu'}
+            <KbdHint combo={COMBO_SAVE} className="ml-1.5" />
           </button>
           <button
             type="button"
-            onClick={() => void handleComplete()}
+            onClick={() => setCompleteConfirmOpen(true)}
             disabled={
               saving || !online || status === 'completed' || status === 'cancelled'
             }
+            title="Hoàn tất ca khám (Ctrl+Enter) — có bước xác nhận"
+            aria-keyshortcuts="Control+Enter"
             className="rounded-xl border border-emerald-300 bg-white px-4 py-2 text-sm font-semibold text-emerald-800 transition hover:bg-emerald-50 disabled:opacity-50"
           >
             Hoàn tất khám
+            <KbdHint combo={COMBO_COMPLETE} className="ml-1.5" />
           </button>
           <button
             type="button"
@@ -3663,17 +4255,23 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
             type="button"
             onClick={() => void handlePrintMedicalRecord()}
             disabled={saving || printingRecord || !online}
+            title="In bệnh án A4 (Alt+I)"
+            aria-keyshortcuts="Alt+I"
             className="rounded-xl border border-teal-300 bg-white px-4 py-2 text-sm font-semibold text-teal-800 transition hover:bg-teal-50 disabled:opacity-50"
           >
             {printingRecord ? 'Đang in…' : 'In bệnh án (A4)'}
+            <KbdHint combo={COMBO_PRINT_RECORD} className="ml-1.5" />
           </button>
           <button
             type="button"
             onClick={() => void handlePrintAll()}
             disabled={saving || printingAll || !online}
+            title="In trọn bộ A4 (Ctrl+P)"
+            aria-keyshortcuts="Control+P"
             className="rounded-xl border border-teal-300 bg-teal-700 px-4 py-2 text-sm font-semibold text-white transition hover:bg-teal-800 disabled:opacity-50"
           >
             {printingAll ? 'Đang in…' : 'In trọn bộ (A4)'}
+            <KbdHint combo={COMBO_PRINT_ALL} className="ml-1.5" />
           </button>
           <label className="flex items-center gap-2 text-xs text-slate-600">
             <input
@@ -3686,7 +4284,11 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         </div>
       </div>
 
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+      <div
+        ref={refractionSectionRef}
+        data-visit-block="refraction"
+        className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5"
+      >
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
@@ -3700,9 +4302,12 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
           <button
             type="button"
             onClick={() => void handleLoadOldRx()}
+            title="Tải Old Rx từ lần khám gần nhất (Alt+T)"
+            aria-keyshortcuts="Alt+T"
             className="rounded-lg border border-teal-300 bg-white px-3 py-1.5 text-xs font-medium text-teal-800 transition hover:bg-teal-50"
           >
             Tải Old Rx từ lần gần nhất
+            <KbdHint combo={COMBO_OLD_RX} className="ml-1.5" />
           </button>
         </div>
 
@@ -3733,6 +4338,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
               <EyeInputs
                 od={refraction.oldOd}
                 os={refraction.oldOs}
+                idPrefix="refraction-old"
                 onChange={(eye, field, value) =>
                   updateRefractionEye(
                     eye === 'od' ? 'oldOd' : 'oldOs',
@@ -3903,6 +4509,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                 <EyeInputs
                   od={refraction.objOd}
                   os={refraction.objOs}
+                  idPrefix="refraction-objective"
                   onChange={(eye, field, value) =>
                     updateRefractionEye(
                       eye === 'od' ? 'objOd' : 'objOs',
@@ -3928,6 +4535,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                 <EyeInputs
                   od={refraction.subjOd}
                   os={refraction.subjOs}
+                  idPrefix="refraction-subjective"
                   onChange={(eye, field, value) =>
                     updateRefractionEye(
                       eye === 'od' ? 'subjOd' : 'subjOs',
@@ -4026,6 +4634,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
               <EyeInputs
                 od={refraction.finalOd}
                 os={refraction.finalOs}
+                idPrefix="refraction-final"
                 onChange={(eye, field, value) =>
                   updateRefractionEye(
                     eye === 'od' ? 'finalOd' : 'finalOs',
@@ -4340,17 +4949,23 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
             type="button"
             onClick={() => void handleSaveRefraction()}
             disabled={refractionSaving || printingRx || !online}
+            title="Lưu khối khúc xạ (Ctrl+S lưu mọi khối có thay đổi)"
+            aria-keyshortcuts="Control+S"
             className="rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:bg-slate-300"
           >
             {refractionSaving ? 'Đang lưu…' : 'Lưu khúc xạ'}
+            <KbdHint combo={COMBO_SAVE} className="ml-1.5" />
           </button>
           <button
             type="button"
             onClick={() => void handlePrintRx()}
             disabled={refractionSaving || printingRx || !online}
+            title="In đơn kính A4 (Alt+K)"
+            aria-keyshortcuts="Alt+K"
             className="rounded-xl border border-teal-300 bg-white px-4 py-2 text-sm font-semibold text-teal-800 transition hover:bg-teal-50 disabled:opacity-50"
           >
             {printingRx ? 'Đang in…' : 'In đơn kính (A4)'}
+            <KbdHint combo={COMBO_PRINT_GLASSES} className="ml-1.5" />
           </button>
         </div>
       </div>
@@ -4411,9 +5026,12 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
               type="button"
               onClick={() => void handleCopyShareLink()}
               disabled={sharing || !online}
+              title="Tạo/gia hạn và copy link QR theo TTL đang chọn (Alt+Q)"
+              aria-keyshortcuts="Alt+Q"
               className="rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300"
             >
               {sharing ? 'Đang tạo link…' : 'Tạo link mới / gia hạn'}
+              <KbdHint combo={COMBO_QR} className="ml-1.5" />
             </button>
           </div>
 
@@ -4488,17 +5106,25 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         </div>
       )}
 
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+      <div
+        ref={prescriptionSectionRef}
+        data-visit-block="prescription"
+        className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-semibold text-slate-900">
             Đơn thuốc
           </h2>
           <button
             type="button"
-            onClick={() => setRxRows((current) => [...current, newRxRow()])}
+            id="rx-add-row"
+            onClick={addRxRow}
+            title="Thêm dòng thuốc (Alt+M)"
+            aria-keyshortcuts="Alt+M"
             className="rounded-lg border border-teal-300 bg-white px-2.5 py-1 text-xs font-medium text-teal-800 transition hover:bg-teal-50"
           >
             + Thêm thuốc
+            <KbdHint combo={COMBO_ADD_MEDICATION} className="ml-1.5" />
           </button>
         </div>
         <p className="mt-1 text-xs text-slate-500">
@@ -4546,6 +5172,9 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
               <div className="mt-2 grid gap-2 sm:grid-cols-2">
                 <input
                   aria-label={`Tên thuốc ${index + 1}`}
+                  id={
+                    index === rxRows.length - 1 ? 'rx-name-last' : undefined
+                  }
                   list="medicine-options"
                   placeholder="Tên thuốc"
                   value={row.name}
@@ -4664,7 +5293,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
             rows={3}
             maxLength={1000}
             placeholder="Ví dụ: Uống nhiều nước, không dụi mắt, tái khám nếu đau."
-            onChange={(event) => setGeneralAdvice(event.target.value)}
+            onChange={(event) => updateGeneralAdvice(event.target.value)}
             className={FIELD_CLASS}
           />
           <span className="mt-1 block text-xs text-slate-500">
@@ -4689,17 +5318,23 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
             type="button"
             onClick={() => void handleSavePrescription()}
             disabled={rxSaving || !online}
+            title="Lưu đơn thuốc (Ctrl+S lưu mọi khối có thay đổi)"
+            aria-keyshortcuts="Control+S"
             className="rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:bg-slate-300"
           >
             {rxSaving ? 'Đang lưu đơn…' : 'Lưu đơn thuốc'}
+            <KbdHint combo={COMBO_SAVE} className="ml-1.5" />
           </button>
           <button
             type="button"
             onClick={() => void handlePrintPrescription()}
             disabled={rxSaving || printingPrescription || !online}
+            title="In đơn thuốc A4 (Alt+P)"
+            aria-keyshortcuts="Alt+P"
             className="rounded-xl border border-teal-300 bg-white px-4 py-2 text-sm font-semibold text-teal-800 transition hover:bg-teal-50 disabled:opacity-50"
           >
             {printingPrescription ? 'Đang in…' : 'In đơn thuốc (A4)'}
+            <KbdHint combo={COMBO_PRINT_RX} className="ml-1.5" />
           </button>
         </div>
       </div>
@@ -4766,13 +5401,52 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
           </aside>
         </div>
       )}
+      {completeConfirmOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center px-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Xác nhận hoàn tất ca khám"
+        >
+          <button
+            type="button"
+            aria-label="Đóng hộp thoại xác nhận hoàn tất"
+            onClick={() => setCompleteConfirmOpen(false)}
+            className="absolute inset-0 bg-slate-900/40"
+          />
+          <div className="relative w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl">
+            <h2 className="text-lg font-bold text-slate-900">
+              Hoàn tất ca khám?
+            </h2>
+            <p className="mt-2 text-sm text-slate-600">
+              Hồ sơ sẽ chuyển sang trạng thái “Đã hoàn tất”. Bạn vẫn có thể in
+              lại bệnh án, đơn kính và đơn thuốc sau khi hoàn tất.
+            </p>
+            <div className="mt-4 flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCompleteConfirmOpen(false)}
+                className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCompleteConfirmOpen(false)
+                  void handleComplete()
+                }}
+                className="rounded-xl bg-emerald-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-800"
+              >
+                Hoàn tất khám
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   )
 }
-
-/* ------------------------------------------------------------------ */
-/* Entry                                                               */
-/* ------------------------------------------------------------------ */
 
 export function ClinicPage() {
   const { encounterId } = useParams()
