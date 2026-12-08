@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-07 06:04 UTC (pk-deploy-003)
+Cập nhật: 2026-12-08 05:35 UTC (migrate-003)
 
 ## Đã xong
 
@@ -518,6 +518,36 @@ Cập nhật: 2026-12-07 06:04 UTC (pk-deploy-003)
     portable ở `/tmp/opencode`, cổng 18080).
   - Key service account (bản container) đã `rm`; `ls` xác nhận không còn.
 
+- **migrate-003 (2026-12-08 05:35 UTC):** thêm lớp GHI THẬT cho
+  `scripts/migrate-from-sheets.ts` (chưa chạy `--write` thật).
+  - **Probe TZ trước khi sửa:** chạy dry-run đúng nguồn đóng băng + `--as-of
+    2026-12-06` với `TZ=Asia/Ho_Chi_Minh` → **fingerprint ef2ca0a4bc28bf2e**,
+    exceptions 36, VA 27 khôi phục + 5 mơ hồ, appointment ghép 7/1 mơ hồ/0,
+    slot_counters 0 → khớp mốc chuẩn (không cần chạy TZ=UTC đối chiếu).
+    Nguyên nhân lệch đã xác định: `recoverVa` dùng `getUTCDate/getUTCMonth` trên
+    `Date` do SheetJS parse theo giờ LOCAL, nên TZ máy đổi → 5 ca VA lật kết quả.
+  - **Cờ CLI:** `--write` (mặc định vẫn dry-run), `--key <path>`; key lấy từ
+    `--key` → `GOOGLE_APPLICATION_CREDENTIALS` → mặc định
+    `/home/openchamber/workspaces/pk-mat-service-account.json`. Key phải NGOÀI
+    repo; thiếu key thì từ chối **trước** batch đầu tiên (không ghi nửa vời).
+  - **Ghi Firestore:** `firebase-admin` (dynamic import), project
+    `pk-matcauvong-emr`, database `(default)`, batch tối đa **500 op/batch**,
+    `set()` đúng mapping dry-run. Whitelist collection:
+    patients/appointments/encounters/refractions/medicines/prescriptions/
+    slot_counters — **KHÔNG** tạo `share_tokens`, **KHÔNG** chạm
+    `staff_users`/`clinic_config`/hệ cũ.
+  - **ISO→Timestamp:** chuỗi ISO datetime đầy đủ (…Z) convert
+    `Timestamp.fromDate` đệ quy trong object/array; chuỗi ngày thuần
+    `YYYY-MM-DD` (dob/visitDate/scheduledDate) giữ nguyên string.
+  - **BẮT BUỘC TZ:** mọi lần chạy migrate (dry-run LẪN `--write`) phải đặt
+    `TZ=Asia/Ho_Chi_Minh`; script in cảnh báo nếu TZ khác. Lý do: giữ
+    fingerprint khớp báo cáo đã duyệt ef2ca0a4bc28bf2e.
+  - Kiểm chứng: dry-run lại sau sửa vẫn **ef2ca0a4bc28bf2e**, counts không đổi;
+    `--write` với key không tồn tại bị từ chối trước khi ghi. `npm run lint` 0
+    lỗi, `npm run typecheck` 0 lỗi, `npm run build` pass, `npm run test:unit`
+    **144/144 pass**. Rules test **chưa chạy được trên máy này vì thiếu Java,
+    chờ CI kiểm chứng**.
+
 ## Chưa xong
 
 - Dell5468 không có Java hệ thống; Rules test chạy được bằng JRE Temurin 21
@@ -530,7 +560,9 @@ Cập nhật: 2026-12-07 06:04 UTC (pk-deploy-003)
 - Portal đọc payload snapshot và in gộp 3 tờ A4 bằng printEngine; chưa có bản
   in lịch sử tóm tắt (chỉ in lượt đang xem).
 - PWA còn TODO. Migration đã có dry-run migrate-002 (7 doc khúc xạ, ghép lịch
-  theo tên+SĐT); **chưa ghi thật** (chờ duyệt báo cáo + chốt Rules doc id).
+  theo tên+SĐT) và **lớp ghi thật migrate-003** (`--write`, Admin SDK,
+  ISO→Timestamp). **Chưa chạy `--write` thật** — chờ duyệt báo cáo + chốt Rules
+  doc id refractions.
 - Project `pk-matcauvong-emr` đã tạo nhưng chưa có web app / Firestore DB /
   billing, nên chưa chạy staging/production.
 

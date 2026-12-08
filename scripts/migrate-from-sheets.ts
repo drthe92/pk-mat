@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 /**
- * migrate-from-sheets.ts — migrate-002, PHA 1 DRY-RUN.
+ * migrate-from-sheets.ts — migrate-002 (plan) + migrate-003 (lớp ghi thật).
  *
  * Đọc file export ĐÓNG BĂNG của Google Sheet (xlsx hoặc thư mục CSV), map sang
- * schema Firestore trong `src/types/firestore.ts`, và CHỈ xuất báo cáo.
+ * schema Firestore trong `src/types/firestore.ts`. Mặc định CHỈ dry-run; thêm
+ * `--write` mới ghi Firestore.
  *
  * migrate-002 (chốt user 6/12/2026):
  * - Mỗi dòng Refractions = 1 document riêng (đủ 7 doc), không gộp theo encounter.
@@ -12,16 +13,28 @@
  * - Không tự điền giá trị thay thế cho dữ liệu cũ thiếu/bẩn: để null + exception.
  * - Gắn dataQualityFlags/legacyRawVa (field kiểm toán nội bộ, không lên Portal).
  *
- * Tuyệt đối không ghi Firestore trong phiên bản này: chưa có service account và
- * chưa được user duyệt báo cáo dry-run. Cờ `--write` bị từ chối có chủ đích.
+ * migrate-003: lớp ghi thật (CHỈ chạy khi có `--write`):
+ * - Key service account lấy từ --key hoặc GOOGLE_APPLICATION_CREDENTIALS
+ *   (mặc định /home/openchamber/workspaces/pk-mat-service-account.json),
+ *   key phải NGOÀI repo; thiếu key thì từ chối trước khi ghi bất kỳ doc nào.
+ * - Project `pk-matcauvong-emr`, Firestore database `(default)`.
+ * - Chuỗi ISO datetime (…Z) trong plan được convert sang Firestore Timestamp;
+ *   chuỗi ngày thuần YYYY-MM-DD (dob/visitDate/scheduledDate) giữ nguyên string.
+ * - Batch write tối đa 500 op/batch, đúng mapping của dry-run.
+ * - KHÔNG tạo share_tokens, KHÔNG chạm staff_users/clinic_config/hệ cũ.
+ *
+ * ⚠️ BẮT BUỘC: mọi lần chạy migrate (dry-run LẪN --write) phải đặt
+ *    TZ=Asia/Ho_Chi_Minh. recoverVa đọc getUTCDate/getUTCMonth trên Date do
+ *    SheetJS parse theo giờ LOCAL, nên TZ khác sẽ đổi plan/fingerprint.
+ *    Mốc chuẩn đã duyệt: fingerprint ef2ca0a4bc28bf2e (as-of 2026-12-06).
  *
  * Nguồn và đầu ra mặc định nằm NGOÀI repo:
  *   --source  /home/thebom/pk-mat-migration/source/
  *   --out     <source>/../out/
  *
  * Chạy:
- *   npx tsx scripts/migrate-from-sheets.ts --dry-run
- *   npx tsx scripts/migrate-from-sheets.ts --source /path/export.xlsx --out /path/out
+ *   TZ=Asia/Ho_Chi_Minh npx tsx scripts/migrate-from-sheets.ts --dry-run
+ *   TZ=Asia/Ho_Chi_Minh npx tsx scripts/migrate-from-sheets.ts --write --key <path>
  */
 
 import { createHash } from 'node:crypto'
@@ -40,6 +53,26 @@ const DEFAULT_SOURCE = '/home/thebom/pk-mat-migration/source/'
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(SCRIPT_DIR, '..')
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000
+
+/** migrate-003: đích ghi thật. */
+const DEFAULT_PROJECT = 'pk-matcauvong-emr'
+const DEFAULT_DATABASE = '(default)'
+const DEFAULT_KEY_PATH = '/home/openchamber/workspaces/pk-mat-service-account.json'
+const BATCH_WRITE_LIMIT = 500
+
+/** Chỉ các collection trong plan migrate được ghi; chặn mọi collection khác. */
+const ALLOWED_WRITE_COLLECTIONS = new Set([
+  'patients',
+  'appointments',
+  'encounters',
+  'refractions',
+  'medicines',
+  'prescriptions',
+  'slot_counters',
+])
+
+/** ISO datetime đầy đủ (có Z) — convert Timestamp. Ngày thuần YYYY-MM-DD giữ string. */
+const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/
 
 /** Kỳ vọng đã kiểm chứng từ Sheet gốc (số dòng dữ liệu, không tính header). */
 const EXPECTED = {
@@ -176,6 +209,8 @@ interface Cli {
   out: string | null
   asOf: string
   dryRun: boolean
+  write: boolean
+  keyPath: string | null
 }
 
 function parseCli(argv: string[]): Cli {
@@ -183,6 +218,8 @@ function parseCli(argv: string[]): Cli {
   let out: string | null = null
   let asOf = new Date().toISOString().slice(0, 10)
   let dryRun = true
+  let write = false
+  let keyPath: string | null = null
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
@@ -195,17 +232,17 @@ function parseCli(argv: string[]): Cli {
       continue
     }
     if (arg === '--write') {
-      fail(
-        'Từ chối --write: task migrate-002 chỉ chạy dry-run. ' +
-          'Chưa có service account và chưa được user duyệt báo cáo dry-run.',
-      )
+      write = true
+      dryRun = false
+      continue
     }
-    if (arg === '--source' || arg === '--out' || arg === '--as-of') {
+    if (arg === '--source' || arg === '--out' || arg === '--as-of' || arg === '--key') {
       const value = argv[i + 1]
       if (!value || value.startsWith('--')) fail(`Thiếu giá trị cho ${arg}`)
       if (arg === '--source') source = value
       if (arg === '--out') out = value
       if (arg === '--as-of') asOf = value
+      if (arg === '--key') keyPath = value
       i += 1
       continue
     }
@@ -213,23 +250,32 @@ function parseCli(argv: string[]): Cli {
   }
 
   if (!/^\d{4}-\d{2}-\d{2}$/.test(asOf)) fail('--as-of phải là YYYY-MM-DD')
-  return { source, out, asOf, dryRun }
+  return { source, out, asOf, dryRun, write, keyPath }
 }
 
 function printHelp(): void {
-  console.log(`migrate-from-sheets.ts — migrate-002 dry-run
+  console.log(`migrate-from-sheets.ts — migrate-002 plan (dry-run) + migrate-003 write
 
 Cách dùng:
-  npx tsx scripts/migrate-from-sheets.ts [--dry-run]
+  TZ=Asia/Ho_Chi_Minh npx tsx scripts/migrate-from-sheets.ts [--dry-run]
       [--source <file.xlsx | thu-muc-csv>] [--out <thu-muc>] [--as-of YYYY-MM-DD]
+  TZ=Asia/Ho_Chi_Minh npx tsx scripts/migrate-from-sheets.ts --write
+      [--key <service-account.json>] [--source ...] [--out ...] [--as-of ...]
 
 Mặc định:
   --source  ${DEFAULT_SOURCE}
   --out     <source>/../out
   --as-of   hôm nay (múi giờ máy)
+  --write   tắt (mặc định dry-run)
+  --key     $GOOGLE_APPLICATION_CREDENTIALS hoặc ${DEFAULT_KEY_PATH}
 
 Ghi chú:
-  - Chỉ dry-run. Không có --write, không kết nối Firestore.
+  - Mặc định dry-run: không kết nối Firestore, chỉ xuất báo cáo.
+  - --write ghi project ${DEFAULT_PROJECT} database ${DEFAULT_DATABASE};
+    thiếu key thì từ chối, không ghi nửa vời. Không tạo share_tokens, không
+    chạm staff_users/clinic_config/hệ cũ.
+  - ⚠️ BẮT BUỘC đặt TZ=Asia/Ho_Chi_Minh cho CẢ dry-run lẫn --write, nếu không
+    plan/fingerprint sẽ lệch báo cáo đã duyệt (ef2ca0a4bc28bf2e).
   - File nguồn và file kết quả (CSV/report) phải nằm NGOÀI repo.
   - Không in PII ra stdout; báo cáo chỉ có legacy ID + loại lỗi.`)
 }
@@ -1932,6 +1978,109 @@ function planFingerprint(docs: PlannedDoc[]): string {
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 16)
 }
 
+/* ------------------------------------------------------------------ */
+/* Ghi thật (migrate-003)                                              */
+/* ------------------------------------------------------------------ */
+
+/** Tối thiểu của firebase-admin Timestamp để không phụ thuộc type ở top-level. */
+interface TimestampLike {
+  fromDate(date: Date): unknown
+}
+
+/**
+ * Convert plan dry-run → giá trị Firestore.
+ * - Chuỗi ISO datetime đầy đủ (…Z) → Timestamp.
+ * - Chuỗi ngày thuần YYYY-MM-DD, số, boolean, null giữ nguyên.
+ * - Object/array duyệt đệ quy (đơn thuốc items, exam, va...).
+ */
+function toFirestoreValue(value: unknown, Timestamp: TimestampLike): unknown {
+  if (value === null || value === undefined) return null
+  if (value instanceof Date) return Timestamp.fromDate(value)
+  if (typeof value === 'string' && ISO_TIMESTAMP_RE.test(value)) {
+    const date = new Date(value)
+    return Number.isNaN(date.getTime()) ? value : Timestamp.fromDate(date)
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => toFirestoreValue(item, Timestamp))
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = toFirestoreValue(item, Timestamp)
+    }
+    return out
+  }
+  return value
+}
+
+function resolveKeyPath(cli: Cli): string {
+  return cli.keyPath ?? process.env.GOOGLE_APPLICATION_CREDENTIALS ?? DEFAULT_KEY_PATH
+}
+
+/**
+ * Ghi toàn bộ plan vào Firestore bằng batch ≤ 500 op.
+ * Mọi kiểm tra (key, collection whitelist, convert) chạy TRƯỚC batch đầu tiên;
+ * thiếu key/convert lỗi thì không ghi doc nào.
+ */
+async function writeToFirestore(
+  docs: PlannedDoc[],
+  keyPath: string,
+  fingerprint: string,
+): Promise<{ written: number; batches: number; byCollection: Record<string, number> }> {
+  const keyAbs = resolve(keyPath)
+  if (!existsSync(keyAbs)) {
+    fail(
+      `--write cần service account key nhưng không thấy: ${keyAbs}. ` +
+        'Đặt GOOGLE_APPLICATION_CREDENTIALS hoặc --key <path>. Không ghi gì cả.',
+    )
+  }
+  if (keyAbs === REPO_ROOT || keyAbs.startsWith(`${REPO_ROOT}${sep}`)) {
+    fail(`Service account key phải nằm NGOÀI repo: ${keyAbs}`)
+  }
+
+  // Chuẩn bị + kiểm tra trước khi mở batch.
+  const byCollection: Record<string, number> = {}
+  for (const doc of docs) {
+    if (!ALLOWED_WRITE_COLLECTIONS.has(doc.collection)) {
+      fail(`Từ chối ghi collection ngoài phạm vi migrate: ${doc.collection}`)
+    }
+    byCollection[doc.collection] = (byCollection[doc.collection] ?? 0) + 1
+  }
+
+  const { cert, initializeApp } = await import('firebase-admin/app')
+  const { getFirestore, Timestamp } = await import('firebase-admin/firestore')
+
+  const prepared = docs.map((doc) => ({
+    collection: doc.collection,
+    id: doc.id,
+    data: toFirestoreValue(doc.data, Timestamp) as Record<string, unknown>,
+  }))
+
+  const app = initializeApp({ credential: cert(keyAbs), projectId: DEFAULT_PROJECT })
+  const db = getFirestore(app, DEFAULT_DATABASE)
+
+  console.log(
+    `[write] ${DEFAULT_PROJECT}/${DEFAULT_DATABASE} — fingerprint ${fingerprint}, ` +
+      `${prepared.length} doc, batch tối đa ${BATCH_WRITE_LIMIT}`,
+  )
+
+  let written = 0
+  let batches = 0
+  for (let i = 0; i < prepared.length; i += BATCH_WRITE_LIMIT) {
+    const chunk = prepared.slice(i, i + BATCH_WRITE_LIMIT)
+    const batch = db.batch()
+    for (const doc of chunk) {
+      batch.set(db.collection(doc.collection).doc(doc.id), doc.data)
+    }
+    await batch.commit()
+    batches += 1
+    written += chunk.length
+    console.log(`[write] batch ${batches}: ${chunk.length} doc (tổng ${written}/${prepared.length})`)
+  }
+
+  return { written, batches, byCollection }
+}
+
 function csvEscape(value: unknown): string {
   const text = value === null || value === undefined ? '' : String(value)
   return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
@@ -2264,7 +2413,15 @@ function ensureOutsideRepo(target: string, label: string): void {
 
 async function main(): Promise<void> {
   const cli = parseCli(process.argv.slice(2))
-  if (!cli.dryRun) fail('Chỉ hỗ trợ dry-run')
+
+  // TZ quyết định Date do SheetJS parse → recoverVa → plan/fingerprint.
+  if (process.env.TZ !== 'Asia/Ho_Chi_Minh') {
+    console.warn(
+      'CẢNH BÁO: chưa đặt TZ=Asia/Ho_Chi_Minh. recoverVa đọc getUTCDate/' +
+        'getUTCMonth nên plan/fingerprint có thể LỆCH báo cáo đã duyệt. ' +
+        'Chạy lại với TZ=Asia/Ho_Chi_Minh.',
+    )
+  }
 
   const sourceAbs = resolve(cli.source)
   ensureOutsideRepo(sourceAbs, 'Nguồn (chứa PII)')
@@ -2683,7 +2840,7 @@ async function main(): Promise<void> {
     phase2BlockedCount,
   })
 
-  console.log('Migration DRY-RUN — không ghi Firestore')
+  console.log(cli.write ? 'Migration WRITE — ghi Firestore' : 'Migration DRY-RUN — không ghi Firestore')
   console.log(`Nguồn: ${sourceLabel}`)
   console.log(`Đầu ra: ${outDir}`)
   console.log('')
@@ -2726,7 +2883,18 @@ async function main(): Promise<void> {
   console.log(`medicines review: ${reviewPath}`)
   console.log(`fingerprint: ${fingerprint}`)
   console.log('')
-  console.log('Kết thúc dry-run. Không có lệnh ghi Firestore nào được chạy.')
+  if (cli.write) {
+    const result = await writeToFirestore(allDocs, resolveKeyPath(cli), fingerprint)
+    const breakdown = Object.entries(result.byCollection)
+      .map(([collection, count]) => `${collection}=${count}`)
+      .join(', ')
+    console.log(
+      `[write] hoàn tất: ${result.written} doc / ${result.batches} batch (${breakdown})`,
+    )
+    console.log('Kết thúc --write. Kiểm tra lại dữ liệu trên Firestore trước khi dùng.')
+  } else {
+    console.log('Kết thúc dry-run. Không có lệnh ghi Firestore nào được chạy.')
+  }
 }
 
 function countRows(rows: ExceptionRow[], issue: string): number {

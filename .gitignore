@@ -38,3 +38,6 @@ medicines_mapping_review.csv
 migration_dryrun_report.md
 migration-source/
 migration-out/
+
+# Print-test artifacts (HTML/PDF sinh ra, không commit)
+print-test/
