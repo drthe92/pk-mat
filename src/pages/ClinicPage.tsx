@@ -74,7 +74,6 @@ import {
   lensFieldVisibility,
   mergeBcvaFromFinalRx,
   normalizePhone,
-  normalizeRefractionEye,
   PRISM_BASES,
   PRISM_MIN,
   PRISM_WARN,
@@ -87,7 +86,6 @@ import {
   validateRefraction,
   type PatientDraft,
   type PatientDraftErrors,
-  type RefractionValidationInput,
 } from '../core/validators'
 import {
   buildLookupUrl,
@@ -105,16 +103,29 @@ import {
 } from '../core/printEngine'
 import { currentUserIsStaff } from '../core/auth/staffClaim'
 import {
-  formFromOldFinalRx,
-  type OldRxFormFields,
-} from '../core/refraction/oldRxForm'
+  hasFinalRxData,
+  type RefractionLayerPresence,
+} from '../core/refraction/merge'
+import { formFromOldFinalRx } from '../core/refraction/oldRxForm'
+import {
+  emptyRefractionForm,
+  hasAnyRefractionFormData,
+  hasFinalRxFormData,
+  migratedLayersNote,
+  parseNumberInput,
+  refractionFormFromRecord,
+  refractionSaveInputFromForm,
+  refractionValidationInputFromForm,
+  refractionViewState,
+  type EyeForm,
+  type RefractionForm,
+} from '../core/refraction/clinicForm'
 import {
   formatLastVisitLabel,
   historyRowsForDrawer,
 } from '../core/refraction/history'
 import type {
   ClinicInfo,
-  ContactLensSpec,
   Diagnosis,
   EncounterExam,
   EncounterStatus,
@@ -126,22 +137,21 @@ import type {
   IntraocularPressure,
   LensType,
   ObjectiveRefraction,
-  OldRefraction,
   PrescriptionItem,
   PrescriptionRoute,
   PrismBase,
-  PrismPair,
-  PrismSpec,
   Refraction,
   RefractionEye,
   ShareTokenHistoryItem,
   ShareTokenPayload,
-  SubjectiveRefraction,
   VisualAcuity,
 } from '../types/firestore'
 
 const FIELD_CLASS =
   'mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm outline-none transition focus:border-teal-500 focus:ring-2 focus:ring-teal-100 disabled:bg-slate-50 disabled:text-slate-400'
+
+/** Thông báo chung cho lưu và in khi chưa xác nhận loại tròng (Q1=1A, Q3=3A). */
+const LENS_TYPE_REQUIRED_MESSAGE = 'Bắt buộc chọn loại tròng trước khi lưu.'
 
 const EXAM_FIELDS: Array<{ key: keyof EyeFindings; label: string }> = [
   { key: 'eyelidLacrimal', label: 'Mi mắt & Lệ bộ' },
@@ -225,381 +235,6 @@ function emptyVa(): VisualAcuity {
 /* Khúc xạ — form 3 tầng (Old / Objective / Final)                     */
 /* ------------------------------------------------------------------ */
 
-interface EyeForm {
-  sph: string
-  cyl: string
-  axis: string
-}
-
-interface RefractionForm extends OldRxFormFields {
-  objMethod: ObjectiveRefraction['method'] | ''
-  objCycloplegicAgent: string
-  objOd: EyeForm
-  objOs: EyeForm
-  subjOd: EyeForm
-  subjOs: EyeForm
-  subjVaOd: string
-  subjVaOs: string
-  trialNote: string
-  finalOd: EyeForm
-  finalOs: EyeForm
-  finalAddOd: string
-  finalAddOs: string
-  finalPdFar: string
-  finalPdNear: string
-  finalVaOd: string
-  finalVaOs: string
-  prismOdPower: string
-  prismOdBase: PrismBase | ''
-  prismOsPower: string
-  prismOsBase: PrismBase | ''
-  lensType: LensType
-  lensTypeNote: string
-  instructions: string
-  contactBcOd: string
-  contactBcOs: string
-  contactDiaOd: string
-  contactDiaOs: string
-  contactBrand: string
-  contactWear: string
-}
-
-function emptyEyeForm(): EyeForm {
-  return { sph: '', cyl: '', axis: '' }
-}
-
-function emptyRefractionForm(): RefractionForm {
-  return {
-    oldOd: emptyEyeForm(),
-    oldOs: emptyEyeForm(),
-    oldAddOd: '',
-    oldAddOs: '',
-    oldPd: '',
-    oldPdNear: '',
-    oldVaOd: '',
-    oldVaOs: '',
-    oldNote: '',
-    oldPrismOdPower: '',
-    oldPrismOdBase: '',
-    oldPrismOsPower: '',
-    oldPrismOsBase: '',
-    objMethod: '',
-    objCycloplegicAgent: '',
-    objOd: emptyEyeForm(),
-    objOs: emptyEyeForm(),
-    subjOd: emptyEyeForm(),
-    subjOs: emptyEyeForm(),
-    subjVaOd: '',
-    subjVaOs: '',
-    trialNote: '',
-    finalOd: emptyEyeForm(),
-    finalOs: emptyEyeForm(),
-    finalAddOd: '',
-    finalAddOs: '',
-    finalPdFar: '',
-    finalPdNear: '',
-    finalVaOd: '',
-    finalVaOs: '',
-    prismOdPower: '',
-    prismOdBase: '',
-    prismOsPower: '',
-    prismOsBase: '',
-    lensType: 'SV_Glasses',
-    lensTypeNote: '',
-    instructions: '',
-    contactBcOd: '',
-    contactBcOs: '',
-    contactDiaOd: '',
-    contactDiaOs: '',
-    contactBrand: '',
-    contactWear: '',
-  }
-}
-
-function numberToInput(value: number | null | undefined): string {
-  return value === null || value === undefined ? '' : String(value)
-}
-
-function parseNumberInput(value: string): number | null {
-  const raw = value.trim().replace(',', '.')
-  if (raw === '') return null
-  const parsed = Number(raw)
-  return Number.isFinite(parsed) ? parsed : null
-}
-
-function eyeToForm(eye: RefractionEye | null | undefined): EyeForm {
-  return {
-    sph: numberToInput(eye?.sph),
-    cyl: numberToInput(eye?.cyl),
-    axis: numberToInput(eye?.axis),
-  }
-}
-
-function formToEye(eye: EyeForm): RefractionEye {
-  return normalizeRefractionEye({
-    sph: parseNumberInput(eye.sph),
-    cyl: parseNumberInput(eye.cyl),
-    axis: parseNumberInput(eye.axis),
-  })
-}
-
-function refractionFormFromRecord(rx: Refraction): RefractionForm {
-  const base = emptyRefractionForm()
-  return {
-    ...base,
-    oldOd: eyeToForm(rx.oldRx?.od),
-    oldOs: eyeToForm(rx.oldRx?.os),
-    oldAddOd: numberToInput(rx.oldRx?.addOd),
-    oldAddOs: numberToInput(rx.oldRx?.addOs),
-    oldPd: numberToInput(rx.oldRx?.pd),
-    oldPdNear: numberToInput(rx.oldRx?.pdNear),
-    oldVaOd: rx.oldRx?.vaOd ?? '',
-    oldVaOs: rx.oldRx?.vaOs ?? '',
-    oldNote: rx.oldRx?.note ?? '',
-    oldPrismOdPower: numberToInput(rx.oldRx?.prism?.od?.power),
-    oldPrismOdBase: rx.oldRx?.prism?.od?.base ?? '',
-    oldPrismOsPower: numberToInput(rx.oldRx?.prism?.os?.power),
-    oldPrismOsBase: rx.oldRx?.prism?.os?.base ?? '',
-    objMethod: rx.objective?.method ?? '',
-    objCycloplegicAgent: rx.objective?.cycloplegicAgent ?? '',
-    objOd: eyeToForm(rx.objective?.od),
-    objOs: eyeToForm(rx.objective?.os),
-    subjOd: eyeToForm(rx.subjective?.od),
-    subjOs: eyeToForm(rx.subjective?.os),
-    subjVaOd: rx.subjective?.vaOd ?? '',
-    subjVaOs: rx.subjective?.vaOs ?? '',
-    trialNote: rx.subjective?.trialNote ?? '',
-    finalOd: eyeToForm(rx.finalRx?.od),
-    finalOs: eyeToForm(rx.finalRx?.os),
-    finalAddOd: numberToInput(rx.finalRx?.addOd),
-    finalAddOs: numberToInput(rx.finalRx?.addOs),
-    finalPdFar: numberToInput(rx.finalRx?.pdFar),
-    finalPdNear: numberToInput(rx.finalRx?.pdNear),
-    finalVaOd: rx.finalRx?.vaOd ?? '',
-    finalVaOs: rx.finalRx?.vaOs ?? '',
-    prismOdPower: numberToInput(rx.finalRx?.prism?.od?.power),
-    prismOdBase: rx.finalRx?.prism?.od?.base ?? '',
-    prismOsPower: numberToInput(rx.finalRx?.prism?.os?.power),
-    prismOsBase: rx.finalRx?.prism?.os?.base ?? '',
-    lensType: rx.lensType ?? 'SV_Glasses',
-    lensTypeNote: rx.lensTypeNote ?? '',
-    instructions: rx.instructions ?? '',
-    contactBcOd: numberToInput(rx.contactLensSpec?.bcOd),
-    contactBcOs: numberToInput(rx.contactLensSpec?.bcOs),
-    contactDiaOd: numberToInput(rx.contactLensSpec?.diaOd),
-    contactDiaOs: numberToInput(rx.contactLensSpec?.diaOs),
-    contactBrand: rx.contactLensSpec?.brand ?? '',
-    contactWear: rx.contactLensSpec?.wearSchedule ?? '',
-  }
-}
-
-function objectiveFromForm(form: RefractionForm): ObjectiveRefraction | null {
-  const od = formToEye(form.objOd)
-  const os = formToEye(form.objOs)
-  const hasData =
-    od.sph !== null ||
-    od.cyl !== null ||
-    od.axis !== null ||
-    os.sph !== null ||
-    os.cyl !== null ||
-    os.axis !== null
-  if (!hasData && form.objMethod === '') return null
-  return {
-    method: form.objMethod === '' ? 'other' : form.objMethod,
-    cycloplegicAgent:
-      form.objMethod === 'cycloplegic'
-        ? form.objCycloplegicAgent.trim()
-        : null,
-    od,
-    os,
-  }
-}
-
-function subjectiveFromForm(form: RefractionForm): SubjectiveRefraction | null {
-  const od = formToEye(form.subjOd)
-  const os = formToEye(form.subjOs)
-  const hasData =
-    od.sph !== null ||
-    od.cyl !== null ||
-    od.axis !== null ||
-    os.sph !== null ||
-    os.cyl !== null ||
-    os.axis !== null ||
-    form.subjVaOd.trim() !== '' ||
-    form.subjVaOs.trim() !== '' ||
-    form.trialNote.trim() !== ''
-  if (!hasData) return null
-  return {
-    od,
-    os,
-    vaOd: form.subjVaOd.trim(),
-    vaOs: form.subjVaOs.trim(),
-    trialNote: form.trialNote.trim(),
-  }
-}
-
-function contactLensFromForm(form: RefractionForm): ContactLensSpec | null {
-  const spec: ContactLensSpec = {
-    bcOd: parseNumberInput(form.contactBcOd),
-    bcOs: parseNumberInput(form.contactBcOs),
-    diaOd: parseNumberInput(form.contactDiaOd),
-    diaOs: parseNumberInput(form.contactDiaOs),
-    brand: form.contactBrand.trim(),
-    wearSchedule: form.contactWear.trim(),
-  }
-  const hasData =
-    spec.bcOd !== null ||
-    spec.bcOs !== null ||
-    spec.diaOd !== null ||
-    spec.diaOs !== null ||
-    spec.brand !== '' ||
-    spec.wearSchedule !== ''
-  return hasData ? spec : null
-}
-
-function prismEyeFromForm(
-  power: string,
-  base: PrismBase | '',
-): PrismSpec | null {
-  const parsed = parseNumberInput(power)
-  if (parsed === null || base === '') return null
-  return { power: parsed, base }
-}
-
-function prismFromForm(form: RefractionForm): PrismPair | null {
-  if (!lensFieldVisibility(form.lensType).prism) return null
-  const od = prismEyeFromForm(form.prismOdPower, form.prismOdBase)
-  const os = prismEyeFromForm(form.prismOsPower, form.prismOsBase)
-  if (od === null && os === null) return null
-  return { od, os }
-}
-
-/** Lăng kính kính cũ — độc lập loại tròng hiện tại, bỏ trống cả hai = null. */
-function oldPrismFromForm(form: RefractionForm): PrismPair | null {
-  const od = prismEyeFromForm(form.oldPrismOdPower, form.oldPrismOdBase)
-  const os = prismEyeFromForm(form.oldPrismOsPower, form.oldPrismOsBase)
-  if (od === null && os === null) return null
-  return { od, os }
-}
-
-function eyeFormHasData(eye: EyeForm): boolean {
-  return eye.sph.trim() !== '' || eye.cyl.trim() !== '' || eye.axis.trim() !== ''
-}
-
-function hasRefractionFormData(form: RefractionForm): boolean {
-  return (
-    eyeFormHasData(form.finalOd) ||
-    eyeFormHasData(form.finalOs) ||
-    form.finalAddOd.trim() !== '' ||
-    form.finalAddOs.trim() !== '' ||
-    form.finalPdFar.trim() !== '' ||
-    form.finalPdNear.trim() !== '' ||
-    form.finalVaOd.trim() !== '' ||
-    form.finalVaOs.trim() !== '' ||
-    form.prismOdPower.trim() !== '' ||
-    form.prismOsPower.trim() !== '' ||
-    eyeFormHasData(form.subjOd) ||
-    eyeFormHasData(form.subjOs) ||
-    form.subjVaOd.trim() !== '' ||
-    form.subjVaOs.trim() !== '' ||
-    form.trialNote.trim() !== ''
-  )
-}
-
-function refractionSaveInputFromForm(
-  form: RefractionForm,
-  patientId: string,
-  visitDate: string,
-): RefractionSaveInput {
-  const oldRx: OldRefraction = {
-    od: formToEye(form.oldOd),
-    os: formToEye(form.oldOs),
-    addOd: parseNumberInput(form.oldAddOd),
-    addOs: parseNumberInput(form.oldAddOs),
-    pd: parseNumberInput(form.oldPd),
-    pdNear: parseNumberInput(form.oldPdNear),
-    prism: oldPrismFromForm(form),
-    vaOd: form.oldVaOd.trim(),
-    vaOs: form.oldVaOs.trim(),
-    note: form.oldNote.trim(),
-  }
-  const finalRx: FinalRefraction = {
-    od: formToEye(form.finalOd),
-    os: formToEye(form.finalOs),
-    addOd: parseNumberInput(form.finalAddOd),
-    addOs: parseNumberInput(form.finalAddOs),
-    pdFar: parseNumberInput(form.finalPdFar),
-    pdNear: parseNumberInput(form.finalPdNear),
-    vaOd: form.finalVaOd.trim(),
-    vaOs: form.finalVaOs.trim(),
-    prism: prismFromForm(form),
-  }
-  return {
-    patientId,
-    visitDate,
-    oldRx,
-    objective: objectiveFromForm(form),
-    subjective: subjectiveFromForm(form),
-    finalRx,
-    lensType: form.lensType,
-    lensTypeNote: form.lensTypeNote.trim(),
-    contactLensSpec: contactLensFromForm(form),
-    instructions: form.instructions,
-  }
-}
-
-function refractionValidationInputFromForm(
-  form: RefractionForm,
-  input: RefractionSaveInput,
-): RefractionValidationInput {
-  return {
-    oldRx: {
-      od: input.oldRx.od,
-      os: input.oldRx.os,
-      addOd: input.oldRx.addOd,
-      addOs: input.oldRx.addOs,
-      pd: input.oldRx.pd,
-      pdNear: parseNumberInput(form.oldPdNear),
-      vaOd: input.oldRx.vaOd,
-      vaOs: input.oldRx.vaOs,
-      note: input.oldRx.note,
-    },
-    objective: input.objective
-      ? { od: input.objective.od, os: input.objective.os, method: input.objective.method }
-      : null,
-    subjective: input.subjective
-      ? {
-          od: input.subjective.od,
-          os: input.subjective.os,
-          vaOd: input.subjective.vaOd,
-          vaOs: input.subjective.vaOs,
-          trialNote: input.subjective.trialNote,
-        }
-      : null,
-    finalRx: {
-      od: input.finalRx.od,
-      os: input.finalRx.os,
-      addOd: input.finalRx.addOd,
-      addOs: input.finalRx.addOs,
-      pdFar: input.finalRx.pdFar,
-      pdNear: input.finalRx.pdNear,
-      vaOd: input.finalRx.vaOd,
-      vaOs: input.finalRx.vaOs,
-      prism: {
-        od: {
-          power: parseNumberInput(form.prismOdPower),
-          base: form.prismOdBase,
-        },
-        os: {
-          power: parseNumberInput(form.prismOsPower),
-          base: form.prismOsBase,
-        },
-      },
-    },
-    lensType: form.lensType,
-    instructions: form.instructions,
-  }
-}
 
 interface EyeInputsProps {
   od: EyeForm
@@ -1515,6 +1150,9 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     emptyRefractionForm(),
   )
   const [refractionVersion, setRefractionVersion] = useState(0)
+  /** Khác null khi form đang xem view gộp doc migrate `rx_...`. */
+  const [migratedLayers, setMigratedLayers] =
+    useState<RefractionLayerPresence | null>(null)
   const [refractionSaving, setRefractionSaving] = useState(false)
   const [refractionError, setRefractionError] = useState<string | null>(null)
   const [refractionSavedAt, setRefractionSavedAt] = useState<string | null>(
@@ -1938,8 +1576,12 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
             setShareExpiresAt(activeToken.expiresAt.toDate())
           }
           if (savedRx) {
+            const view = refractionViewState(savedRx)
             setRefraction(refractionFormFromRecord(savedRx))
-            setRefractionVersion(savedRx.version ?? 1)
+            // Ca migrate: version 0 để lần Lưu đầu tạo doc chuẩn
+            // refractions/{encounterId}; không đánh dấu dirty khi vừa mở.
+            setRefractionVersion(view.version)
+            setMigratedLayers(view.layers)
             setPrismOpen(
               Boolean(
                 savedRx.finalRx?.prism?.od || savedRx.finalRx?.prism?.os,
@@ -1947,8 +1589,9 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
             )
             clearRefractionDirty()
           } else {
+            setMigratedLayers(null)
             setRefractionVersion(0)
-            if (latestRx?.finalRx) {
+            if (latestRx?.finalRx && hasFinalRxData(latestRx.finalRx)) {
               setRefraction((current) =>
                 formFromOldFinalRx(latestRx.finalRx, current),
               )
@@ -2482,8 +2125,10 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     }
     setRefractionMessage(null)
     try {
-      const latest = await getOldRx(encounter.patientId)
-      if (!latest?.finalRx) {
+      const latest = await getOldRx(encounter.patientId, encounter.id)
+      // Doc migrate có thể chứa finalRx rỗng (truthy) — phải kiểm tra dữ liệu
+      // thật để không chép đè Old Rx đang nhập bằng toàn ô trống.
+      if (!latest || !hasFinalRxData(latest.finalRx)) {
         const message = 'Chưa có đơn kính cũ'
         setRefractionMessage('Chưa có đơn kính cũ để tải.')
         return { ok: false, message }
@@ -2517,7 +2162,12 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       setRefractionError(first)
       return { input: null, error: first }
     }
-    return { input }
+    if (input.lensType === '') {
+      // Validator đã chặn; giữ nhánh này để TypeScript thu hẹp về LensType.
+      setRefractionError(LENS_TYPE_REQUIRED_MESSAGE)
+      return { input: null, error: LENS_TYPE_REQUIRED_MESSAGE }
+    }
+    return { input: { ...input, lensType: input.lensType } }
   }
 
   async function syncBcvaFromFinalRx(input: RefractionSaveInput) {
@@ -2591,6 +2241,8 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         refractionVersion,
       )
       setRefractionVersion(saved.version)
+      // Lần lưu đầu của ca migrate đã tạo doc chuẩn → hết view gộp.
+      setMigratedLayers(null)
       setRefraction((current) =>
         current
           ? {
@@ -2633,11 +2285,14 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     try {
       const saved = await getRefraction(encounterId)
       if (saved) {
+        const view = refractionViewState(saved)
         setRefraction(refractionFormFromRecord(saved))
-        setRefractionVersion(saved.version ?? 1)
+        setRefractionVersion(view.version)
+        setMigratedLayers(view.layers)
       } else {
         setRefraction(emptyRefractionForm())
         setRefractionVersion(0)
+        setMigratedLayers(null)
       }
       setRefractionConflict(false)
       setRefractionError(null)
@@ -2670,7 +2325,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     const iopOs = form?.iopOs.trim() === '' ? null : Number(form?.iopOs)
     const weightKg =
       form && form.weightKg.trim() !== '' ? Number(form.weightKg) : null
-    const hasRx = hasRefractionFormData(refraction)
+    const hasRx = hasAnyRefractionFormData(refraction)
     const rxInput = hasRx
       ? refractionSaveInputFromForm(
           refraction,
@@ -2678,6 +2333,9 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
           encounter.visitDate,
         )
       : null
+    // Không gửi lensType khi không có Final Rx; '' = hồ sơ migrate chưa rõ.
+    const lensType =
+      finalRx !== null && refraction.lensType !== '' ? refraction.lensType : null
     return buildSharePayloadRecord({
       encounter,
       oldRx: rxInput?.oldRx ?? null,
@@ -2685,8 +2343,8 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       subjective: rxInput?.subjective ?? null,
       contactLensSpec: rxInput?.contactLensSpec ?? null,
       finalRx,
-      lensType: refraction.lensType,
-      lensTypeNote: refraction.lensTypeNote,
+      lensType,
+      lensTypeNote: finalRx !== null ? refraction.lensTypeNote : '',
       instructions: refraction.instructions,
       prescriptionItems,
       generalAdvice,
@@ -2744,34 +2402,32 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
 
   async function resolveGlassesForPrint(): Promise<{
     finalRx: FinalRefraction
-    lensType: LensType
+    lensType: LensType | null
     lensTypeNote: string
     instructions: string
   } | null> {
     if (!encounter) return null
-    if (hasRefractionFormData(refraction)) {
+    if (hasFinalRxFormData(refraction)) {
       const input = refractionSaveInputFromForm(
         refraction,
         encounter.patientId,
         encounter.visitDate,
       )
-      const lensType = input.lensType
-      if (!lensType) return null
       return {
         finalRx: input.finalRx,
-        lensType,
+        // '' = chưa xác nhận loại tròng; bước in đã xử lý null.
+        lensType: input.lensType === '' ? null : input.lensType,
         lensTypeNote: input.lensTypeNote ?? '',
         instructions: input.instructions,
       }
     }
     if (!encounter.hasRefraction) return null
     const saved = await getRefraction(encounter.id).catch(() => null)
-    if (!saved) return null
-    // lensType null = chưa xác định loại tròng, chưa có đơn kính để in.
-    if (!saved.lensType) return null
+    // Không có Final Rx thật → không sinh tờ đơn kính trống.
+    if (!saved || !hasFinalRxData(saved.finalRx)) return null
     return {
       finalRx: saved.finalRx,
-      lensType: saved.lensType,
+      lensType: saved.lensType ?? null,
       lensTypeNote: saved.lensTypeNote ?? '',
       instructions: saved.instructions,
     }
@@ -2823,7 +2479,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     subjective: RefractionSaveInput['subjective']
     contactLensSpec: RefractionSaveInput['contactLensSpec']
   } {
-    if (!encounter || !hasRefractionFormData(refraction)) {
+    if (!encounter || !hasAnyRefractionFormData(refraction)) {
       return {
         oldRx: null,
         objective: null,
@@ -3073,7 +2729,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     setSharing(true)
     try {
       let finalRx: FinalRefraction | null = null
-      if (hasRefractionFormData(refraction)) {
+      if (hasFinalRxFormData(refraction)) {
         const savedRefraction = await persistRefraction()
         if (!savedRefraction.input) {
           return {
@@ -3084,7 +2740,9 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         finalRx = savedRefraction.input.finalRx
       } else if (encounter.hasRefraction) {
         const saved = await getRefraction(encounter.id).catch(() => null)
-        finalRx = saved?.finalRx ?? null
+        // Chỉ dùng Final Rx thật; old/objective vẫn đi qua buildSharePayload.
+        finalRx =
+          saved && hasFinalRxData(saved.finalRx) ? saved.finalRx : null
       }
       const payload = buildSharePayload(finalRx)
       if (!payload) {
@@ -3148,17 +2806,66 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       )
       return
     }
-    const savedRefraction = await persistRefraction()
-    if (!savedRefraction.input) {
+    const formHasFinalRx = hasFinalRxFormData(refraction)
+    // Q3=3A: chưa xác nhận loại tròng thì chặn in Đơn kính, không chặn
+    // Bệnh án / In trọn bộ (các tờ đó đã xử lý lensType null).
+    if (formHasFinalRx && refraction.lensType === '') {
+      closePrintWindow(preOpenedWindow)
+      setRefractionError(LENS_TYPE_REQUIRED_MESSAGE)
+      return
+    }
+    let savedFallback: { rx: Refraction; lensType: LensType } | null = null
+    if (!formHasFinalRx) {
+      const saved = encounter.hasRefraction
+        ? await getRefraction(encounter.id).catch(() => null)
+        : null
+      if (!saved || !hasFinalRxData(saved.finalRx)) {
+        closePrintWindow(preOpenedWindow)
+        setRefractionError('Chưa có dữ liệu Final Rx để in đơn kính.')
+        return
+      }
+      if (saved.lensType === null) {
+        closePrintWindow(preOpenedWindow)
+        setRefractionError(LENS_TYPE_REQUIRED_MESSAGE)
+        return
+      }
+      savedFallback = { rx: saved, lensType: saved.lensType }
+    }
+    // Chỉ lưu khi form có Final Rx; ca chỉ Old/Objective không bị ép lưu.
+    const savedRefraction = formHasFinalRx ? await persistRefraction() : null
+    if (formHasFinalRx && !savedRefraction?.input) {
       closePrintWindow(preOpenedWindow)
       return
     }
-    const input = savedRefraction.input
+    const input = savedRefraction?.input ?? null
+    const rx = input
+      ? {
+          finalRx: input.finalRx,
+          lensType: input.lensType,
+          lensTypeNote: input.lensTypeNote ?? '',
+          instructions: input.instructions,
+          oldRx: input.oldRx,
+          contactLensSpec: input.contactLensSpec ?? null,
+        }
+      : savedFallback
+        ? {
+            finalRx: savedFallback.rx.finalRx,
+            lensType: savedFallback.lensType,
+            lensTypeNote: savedFallback.rx.lensTypeNote ?? '',
+            instructions: savedFallback.rx.instructions,
+            oldRx: savedFallback.rx.oldRx,
+            contactLensSpec: savedFallback.rx.contactLensSpec ?? null,
+          }
+        : null
+    if (!rx) {
+      closePrintWindow(preOpenedWindow)
+      return
+    }
 
     setPrintingRx(true)
     let windowConsumed = false
     try {
-      const payload = buildSharePayload(input.finalRx)
+      const payload = buildSharePayload(rx.finalRx)
       if (!payload) return
       const history = await listRxHistory(
         encounter.patientId,
@@ -3197,12 +2904,12 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
         encounterCode: encounter.encounterCode,
         patientAgeMonths: encounter.patientAgeMonths,
         visitDate: encounter.visitDate,
-        finalRx: input.finalRx,
-        lensType: input.lensType,
-        lensTypeNote: input.lensTypeNote ?? '',
-        instructions: input.instructions,
-        oldRx: input.oldRx,
-        contactLensSpec: input.contactLensSpec ?? null,
+        finalRx: rx.finalRx,
+        lensType: rx.lensType,
+        lensTypeNote: rx.lensTypeNote,
+        instructions: rx.instructions,
+        oldRx: rx.oldRx,
+        contactLensSpec: rx.contactLensSpec,
         va: form?.va ?? null,
         followUpDate:
           form && form.followUpDate.trim() !== '' ? form.followUpDate : null,
@@ -3547,7 +3254,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   const rxVisibility = lensFieldVisibility(refraction.lensType)
   const historyRows = historyRowsForDrawer(historyItems)
   const hasRefractionData =
-    encounter.hasRefraction || hasRefractionFormData(refraction)
+    encounter.hasRefraction || hasFinalRxFormData(refraction)
   const bcvaDiff = {
     od:
       form.va.bcVaSource.od === 'manual' &&
@@ -4481,6 +4188,12 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
           </button>
         </div>
 
+        {migratedLayers && (
+          <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">
+            {migratedLayersNote(migratedLayers)}
+          </p>
+        )}
+
         {refractionConflict && (
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
             <span>Khúc xạ vừa được sửa ở nơi khác, tải bản mới.</span>
@@ -4775,11 +4488,16 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                   onChange={(event) =>
                     updateRefraction(
                       'lensType',
-                      event.target.value as LensType,
+                      event.target.value as LensType | '',
                     )
                   }
                   className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
                 >
+                  {refraction.lensType === '' && (
+                    <option value="">
+                      — Chưa rõ loại kính (cần xác nhận) —
+                    </option>
+                  )}
                   {LENS_TYPES.map((value) => (
                     <option key={value} value={value}>
                       {LENS_TYPE_LABELS[value]}
@@ -4799,6 +4517,16 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                 />
               </label>
             </div>
+
+            {refraction.lensType === '' && (
+              <p
+                role="status"
+                className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900"
+              >
+                Hồ sơ cũ chưa xác định loại tròng — vui lòng chọn đúng loại
+                tròng rồi bấm Lưu khúc xạ để xác nhận.
+              </p>
+            )}
 
             <div className="mt-2">
               <EyeInputs
@@ -5610,7 +5338,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
                     <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">
                       {row.lensType
                         ? (LENS_TYPE_LABELS[row.lensType] ?? row.lensType)
-                        : '—'}
+                        : 'Chưa xác định'}
                     </span>
                   </div>
                   <p className="mt-1 text-xs text-slate-600">

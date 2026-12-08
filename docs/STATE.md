@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-08 11:03 UTC (refraction-fix-003)
+Cập nhật: 2026-12-08 11:16 UTC (refraction-fix-004)
 
 ## Đã xong
 
@@ -607,6 +607,28 @@ Cập nhật: 2026-12-08 11:03 UTC (refraction-fix-003)
   - Thêm test null lensType cho print/lookup/data-quality (không lọt
     internalDoctorNote/dataQualityFlags/legacyRawVa).
   - Kiểm chứng: lint/typecheck/build pass; unit **243/243** (18 file).
+
+- **refraction-fix-004 bước 4/5 (2026-12-08 11:16 UTC):** màn Khám xác nhận
+  `lensType` cho ca migrate (Q1=1A, Q2=2A, Q3=3A).
+  - `RefractionForm.lensType` → `LensType | ''`; form mới vẫn mặc định
+    `SV_Glasses`, nhưng doc migrate `lensType` null → `''` (không fallback).
+    Select có option "— Chưa rõ loại kính (cần xác nhận) —" + banner hổ phách
+    trong khối Final Rx; Lưu bị validator chặn tới khi chọn loại tròng.
+  - Tách `hasFinalRxFormData` (chỉ Final Rx: tờ Đơn kính, finalRx Portal, TTL
+    90 ngày) và `hasAnyRefractionFormData` (cả 4 tầng: Old/Objective/Subjective
+    luôn lên Bệnh án A4 & Portal). `resolveGlassesForPrint` trả
+    `lensType: LensType | null`, không sinh tờ đơn kính khi không có Final Rx
+    thật; `buildSharePayload` không gửi lensType khi finalRx null.
+  - `In đơn kính (A4)` chặn khi `lensType === ''` hoặc không có Final Rx thật;
+    Bệnh án / In trọn bộ không bị chặn. `handleLoadOldRx` kiểm tra
+    `hasFinalRxData` (không chép đè bằng `emptyFinalRx()` truthy) và truyền
+    `encounter.id` làm `excludeEncounterId`.
+  - Ca `isMigratedView`: version khởi tạo 0 (Lưu đầu tạo
+    `refractions/{encounterId}`, Canonize-on-write), không tự nạp Old Rx,
+    không dirty khi mở; ghi chú mềm liệt kê tầng đã import. Drawer lịch sử ghi
+    "Chưa xác định" khi lensType null.
+  - Tách hàm thuần `src/core/refraction/clinicForm.ts` để test form↔record;
+    kiểm chứng lint/typecheck/build pass, unit **256/256** (19 file, +13 test).
 
 ## Chưa xong
 
