@@ -1,0 +1,24 @@
+{
+  "version": "2026.07",
+  "sourceCircular": "TT 06/2026/TT-BYT",
+  "codeCount": 15844,
+  "builtAt": "2026-12-08T08:43:21.277Z",
+  "sourceUrl": "https://cdn.thuvienphapluat.vn/uploads/tintuc/2026/04/03/danh-muc-ma-benh-tat-excel.xlsx",
+  "sourcePdfUrl": "https://datafiles.chinhphu.vn/cpp/files/vbpq/2026/4/06-byt-kem.pdf",
+  "sourcePageUrl": "https://vanban.chinhphu.vn/?docid=217536&pageid=27160",
+  "downloadedAt": "2026-12-08",
+  "sourceFile": "icd10.xlsx",
+  "sourceSha256": "245786ee429a711572636dc2392261f90e8fb5b9727a50d3164195710f281357",
+  "chapterCount": 22,
+  "blockCount": 211,
+  "flagBits": {
+    "needsMoreSpecific": 1,
+    "dagger": 2,
+    "asterisk": 4,
+    "notMainDiagnosis": 8,
+    "causeOfDeathOnly": 16,
+    "sexFemaleOnly": 32,
+    "sexMaleOnly": 64
+  },
+  "notes": "Dữ liệu trích từ phụ lục Danh mục mã bệnh theo ICD-10 kèm TT 06/2026/TT-BYT. Văn bản pháp luật không thuộc đối tượng bảo hộ quyền tác giả (Luật SHTT, Điều 15)."
+}

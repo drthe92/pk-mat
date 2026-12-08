@@ -1,0 +1,500 @@
+{
+  "version": "2026.07",
+  "sourceCircular": "TT 06/2026/TT-BYT",
+  "note": "Từ đồng nghĩa bệnh mắt thường dùng → mã ICD-10 trong icd10.json. Không thay thế chẩn đoán.",
+  "aliases": [
+    {
+      "terms": [
+        "cườm nước",
+        "glaucoma",
+        "glôcôm",
+        "thiên đầu thống"
+      ],
+      "codes": [
+        "H40.9"
+      ]
+    },
+    {
+      "terms": [
+        "cườm khô",
+        "đục thủy tinh thể",
+        "đục thể thủy tinh",
+        "cataract"
+      ],
+      "codes": [
+        "H25.9"
+      ]
+    },
+    {
+      "terms": [
+        "khô mắt",
+        "mắt khô",
+        "hội chứng khô mắt",
+        "dry eye"
+      ],
+      "codes": [
+        "H04.1"
+      ]
+    },
+    {
+      "terms": [
+        "đau mắt đỏ",
+        "đỏ mắt",
+        "viêm kết mạc",
+        "conjunctivitis",
+        "pink eye"
+      ],
+      "codes": [
+        "H10.9"
+      ]
+    },
+    {
+      "terms": [
+        "lác",
+        "lé",
+        "lác mắt",
+        "strabismus"
+      ],
+      "codes": [
+        "H50.9",
+        "H50.0",
+        "H50.1"
+      ]
+    },
+    {
+      "terms": [
+        "lẹo",
+        "lẹo mắt",
+        "hordeolum"
+      ],
+      "codes": [
+        "H00.0"
+      ]
+    },
+    {
+      "terms": [
+        "chắp",
+        "chắp mắt",
+        "chalazion"
+      ],
+      "codes": [
+        "H00.1"
+      ]
+    },
+    {
+      "terms": [
+        "mộng thịt",
+        "mộng mắt",
+        "pterygium"
+      ],
+      "codes": [
+        "H11.0"
+      ]
+    },
+    {
+      "terms": [
+        "cận thị",
+        "myopia"
+      ],
+      "codes": [
+        "H52.1"
+      ]
+    },
+    {
+      "terms": [
+        "viễn thị",
+        "hyperopia",
+        "hypermetropia"
+      ],
+      "codes": [
+        "H52.0"
+      ]
+    },
+    {
+      "terms": [
+        "loạn thị",
+        "astigmatism"
+      ],
+      "codes": [
+        "H52.2"
+      ]
+    },
+    {
+      "terms": [
+        "lão thị",
+        "presbyopia"
+      ],
+      "codes": [
+        "H52.4"
+      ]
+    },
+    {
+      "terms": [
+        "nhược thị",
+        "amblyopia",
+        "mắt lười"
+      ],
+      "codes": [
+        "H53.0"
+      ]
+    },
+    {
+      "terms": [
+        "viêm bờ mi",
+        "blepharitis"
+      ],
+      "codes": [
+        "H01.0"
+      ]
+    },
+    {
+      "terms": [
+        "sụp mi",
+        "ptosis"
+      ],
+      "codes": [
+        "H02.4"
+      ]
+    },
+    {
+      "terms": [
+        "quặm mi",
+        "entropion"
+      ],
+      "codes": [
+        "H02.0"
+      ]
+    },
+    {
+      "terms": [
+        "lật mi",
+        "ectropion"
+      ],
+      "codes": [
+        "H02.1"
+      ]
+    },
+    {
+      "terms": [
+        "loét giác mạc",
+        "viêm loét giác mạc",
+        "corneal ulcer"
+      ],
+      "codes": [
+        "H16.0"
+      ]
+    },
+    {
+      "terms": [
+        "viêm giác mạc",
+        "keratitis"
+      ],
+      "codes": [
+        "H16.9"
+      ]
+    },
+    {
+      "terms": [
+        "viêm mống mắt thể mi",
+        "viêm màng bồ đào",
+        "uveitis"
+      ],
+      "codes": [
+        "H20.9"
+      ]
+    },
+    {
+      "terms": [
+        "bong võng mạc",
+        "retinal detachment"
+      ],
+      "codes": [
+        "H33.0"
+      ]
+    },
+    {
+      "terms": [
+        "thoái hóa điểm vàng",
+        "thoái hóa hoàng điểm",
+        "macular degeneration",
+        "amd"
+      ],
+      "codes": [
+        "H35.3"
+      ]
+    },
+    {
+      "terms": [
+        "bệnh võng mạc đái tháo đường",
+        "võng mạc tiểu đường",
+        "diabetic retinopathy"
+      ],
+      "codes": [
+        "H36.0"
+      ]
+    },
+    {
+      "terms": [
+        "xuất huyết dịch kính",
+        "vitreous hemorrhage"
+      ],
+      "codes": [
+        "H43.1"
+      ]
+    },
+    {
+      "terms": [
+        "xuất huyết võng mạc",
+        "retinal hemorrhage"
+      ],
+      "codes": [
+        "H35.6"
+      ]
+    },
+    {
+      "terms": [
+        "tắc mạch võng mạc",
+        "retinal vascular occlusion"
+      ],
+      "codes": [
+        "H34.9"
+      ]
+    },
+    {
+      "terms": [
+        "teo thị thần kinh",
+        "teo gai thị",
+        "optic atrophy"
+      ],
+      "codes": [
+        "H47.2"
+      ]
+    },
+    {
+      "terms": [
+        "viêm thần kinh thị giác",
+        "optic neuritis"
+      ],
+      "codes": [
+        "H46"
+      ]
+    },
+    {
+      "terms": [
+        "phù gai thị",
+        "papilledema"
+      ],
+      "codes": [
+        "H47.1"
+      ]
+    },
+    {
+      "terms": [
+        "mù",
+        "mù lòa",
+        "blindness"
+      ],
+      "codes": [
+        "H54.0"
+      ]
+    },
+    {
+      "terms": [
+        "khiếm thị",
+        "suy giảm thị lực",
+        "low vision"
+      ],
+      "codes": [
+        "H54.9"
+      ]
+    },
+    {
+      "terms": [
+        "song thị",
+        "nhìn đôi",
+        "diplopia"
+      ],
+      "codes": [
+        "H53.2"
+      ]
+    },
+    {
+      "terms": [
+        "quáng gà",
+        "night blindness"
+      ],
+      "codes": [
+        "H53.6"
+      ]
+    },
+    {
+      "terms": [
+        "rung giật nhãn cầu",
+        "nystagmus"
+      ],
+      "codes": [
+        "H55"
+      ]
+    },
+    {
+      "terms": [
+        "tật khúc xạ",
+        "lệch khúc xạ",
+        "refractive error"
+      ],
+      "codes": [
+        "H52.7"
+      ]
+    },
+    {
+      "terms": [
+        "viêm lệ đạo",
+        "tắc lệ đạo",
+        "chảy nước mắt"
+      ],
+      "codes": [
+        "H04.3",
+        "H04.5",
+        "H04.2"
+      ]
+    },
+    {
+      "terms": [
+        "đục bao sau",
+        "posterior capsule opacification"
+      ],
+      "codes": [
+        "H26.4"
+      ]
+    },
+    {
+      "terms": [
+        "glôcôm góc mở",
+        "open angle glaucoma"
+      ],
+      "codes": [
+        "H40.1"
+      ]
+    },
+    {
+      "terms": [
+        "glôcôm góc đóng",
+        "angle closure glaucoma"
+      ],
+      "codes": [
+        "H40.2"
+      ]
+    },
+    {
+      "terms": [
+        "viêm nội nhãn",
+        "endophthalmitis"
+      ],
+      "codes": [
+        "H44.0",
+        "H44.1"
+      ]
+    },
+    {
+      "terms": [
+        "viêm hốc mắt",
+        "orbital cellulitis"
+      ],
+      "codes": [
+        "H05.0"
+      ]
+    },
+    {
+      "terms": [
+        "lồi mắt",
+        "exophthalmos"
+      ],
+      "codes": [
+        "H05.2"
+      ]
+    },
+    {
+      "terms": [
+        "viêm củng mạc",
+        "scleritis"
+      ],
+      "codes": [
+        "H15.0"
+      ]
+    },
+    {
+      "terms": [
+        "viêm thượng củng mạc",
+        "episcleritis"
+      ],
+      "codes": [
+        "H15.1"
+      ]
+    },
+    {
+      "terms": [
+        "giác mạc chóp",
+        "keratoconus"
+      ],
+      "codes": [
+        "H18.6"
+      ]
+    },
+    {
+      "terms": [
+        "sẹo giác mạc",
+        "corneal scar"
+      ],
+      "codes": [
+        "H17.9"
+      ]
+    },
+    {
+      "terms": [
+        "đau mắt",
+        "đau nhức mắt",
+        "eye pain"
+      ],
+      "codes": [
+        "H57.1"
+      ]
+    },
+    {
+      "terms": [
+        "viêm kết mạc dị ứng",
+        "allergic conjunctivitis"
+      ],
+      "codes": [
+        "H10.1"
+      ]
+    },
+    {
+      "terms": [
+        "viêm kết mạc mủ",
+        "mủ mắt",
+        "mucopurulent conjunctivitis"
+      ],
+      "codes": [
+        "H10.0"
+      ]
+    },
+    {
+      "terms": [
+        "lác liệt",
+        "paralytic strabismus"
+      ],
+      "codes": [
+        "H49.9"
+      ]
+    },
+    {
+      "terms": [
+        "viêm hắc võng mạc",
+        "chorioretinitis"
+      ],
+      "codes": [
+        "H30.9"
+      ]
+    }
+  ]
+}
