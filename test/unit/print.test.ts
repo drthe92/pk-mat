@@ -24,6 +24,8 @@ import type {
   EncounterExam,
   EyeFindings,
   FinalRefraction,
+  ObjectiveRefraction,
+  OldRefraction,
   PrescriptionItem,
 } from '../../src/types/firestore'
 
@@ -712,5 +714,86 @@ describe('printEngine — PII portal vs clinic', () => {
     for (const html of [...clinic, ...portal]) {
       expect(html).not.toContain(INTERNAL_NOTE)
     }
+  })
+})
+
+describe('printEngine — lensType null (doc migrate)', () => {
+  const OLD_RX: OldRefraction = {
+    od: { sph: -2, cyl: -0.5, axis: 90 },
+    os: { sph: -1.5, cyl: 0, axis: null },
+    addOd: null,
+    addOs: null,
+    pd: 63,
+    pdNear: null,
+    note: 'Kính cũ mua năm 2024',
+  }
+  const OBJECTIVE: ObjectiveRefraction = {
+    method: 'retinoscopy',
+    od: { sph: -2.25, cyl: -0.5, axis: 90 },
+    os: { sph: -1.75, cyl: 0, axis: null },
+  }
+
+  it('đơn kính lensType null: in "Chưa xác định", không crash, không tự điền SV_Glasses', () => {
+    const html = buildGlassesRxHtml(
+      glassesData('clinic', {
+        lensType: null,
+      }) as GlassesRxPrintData,
+    )
+    expect(html).toContain('Loại tròng:')
+    expect(html).toContain('Chưa xác định')
+    expect(html).not.toContain('Kính đơn tròng')
+    expect(html).not.toContain('<th>ADD</th>')
+    expect(html).not.toContain(INTERNAL_NOTE)
+  })
+
+  it('đơn kính lensType null không lọt dataQualityFlags/legacyRawVa/internalDoctorNote', () => {
+    const html = buildGlassesRxHtml({
+      ...glassesData('clinic', { lensType: null }),
+      dataQualityFlags: ['legacyRawVa', 'LEGACY_VA_SECRET'],
+      legacyRawVa: { ucOd: '1980-10-10T00:00:00.000Z' },
+    } as unknown as GlassesRxPrintData)
+    expect(html).toContain('Chưa xác định')
+    expect(html).not.toContain('dataQualityFlags')
+    expect(html).not.toContain('legacyRawVa')
+    expect(html).not.toContain('LEGACY_VA_SECRET')
+    expect(html).not.toContain('1980-10-10T00:00:00.000Z')
+    expect(html).not.toContain(INTERNAL_NOTE)
+  })
+
+  it('bệnh án lensType null: in "Loại tròng: Chưa xác định" và giữ lensTypeNote', () => {
+    const html = buildMedicalRecordHtml(
+      medicalData('clinic', {
+        glassesRx: {
+          finalRx: FINAL_RX,
+          lensType: null,
+          lensTypeNote: 'Tròng đổi màu',
+          instructions: 'Đeo thường xuyên',
+        },
+      }),
+    )
+    expect(html).toContain('Đơn kính cuối (Final Rx):')
+    expect(html).toContain('Loại tròng:')
+    expect(html).toContain('Chưa xác định')
+    expect(html).toContain('Tròng đổi màu')
+    expect(html).not.toContain('Kính đơn tròng')
+  })
+
+  it('bệnh án chỉ có oldRx: không in "Đơn kính cuối" hay "Loại tròng"', () => {
+    const html = buildMedicalRecordHtml(
+      medicalData('clinic', { glassesRx: null, oldRx: OLD_RX }),
+    )
+    expect(html).toContain('Kính cũ (Old Rx):')
+    expect(html).toContain('Kính cũ mua năm 2024')
+    expect(html).not.toContain('Đơn kính cuối')
+    expect(html).not.toContain('Loại tròng')
+  })
+
+  it('bệnh án chỉ có objective: không in "Đơn kính cuối" hay "Loại tròng"', () => {
+    const html = buildMedicalRecordHtml(
+      medicalData('clinic', { glassesRx: null, oldRx: null, objective: OBJECTIVE }),
+    )
+    expect(html).toContain('Khúc xạ khách quan:')
+    expect(html).not.toContain('Đơn kính cuối')
+    expect(html).not.toContain('Loại tròng')
   })
 })

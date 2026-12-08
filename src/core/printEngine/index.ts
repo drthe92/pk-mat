@@ -405,7 +405,8 @@ export interface GlassesRxPrintData {
   patientAgeMonths?: number | null
   visitDate: IsoDate
   finalRx: FinalRefraction
-  lensType: LensType
+  /** null = doc migrate chưa có Lens_Type; in "Chưa xác định", không suy đoán. */
+  lensType: LensType | null
   lensTypeNote?: string
   instructions: string
   /** Tầng tham chiếu gọn, chỉ in khi có dữ liệu. */
@@ -956,16 +957,15 @@ function rxSummaryBlock(data: MedicalRecordPrintData): string {
   const rx = glasses?.finalRx
   const lens = glasses?.lensType
     ? LENS_TYPE_LABELS[glasses.lensType] ?? glasses.lensType
-    : ''
+    : 'Chưa xác định'
   const addLine =
     rx && (rx.addOd !== null || rx.addOs !== null)
       ? ` · ADD OD ${fmt(rx.addOd, true)} / OS ${fmt(rx.addOs, true)}`
       : ''
-  const pdLine = rx
-    ? ` · PD xa ${fmtPdMm(rx.pdFar)}${
-        rx.pdNear !== null ? ` · PD gần ${fmtPdMm(rx.pdNear)}` : ''
-      }`
-    : ''
+  const pdParts: string[] = []
+  if (rx?.pdFar != null) pdParts.push(`PD xa ${fmtPdMm(rx.pdFar)}`)
+  if (rx?.pdNear != null) pdParts.push(`PD gần ${fmtPdMm(rx.pdNear)}`)
+  const pdLine = pdParts.length > 0 ? ` · ${pdParts.join(' · ')}` : ''
   const prismLine =
     rx && (rx.prism?.od != null || rx.prism?.os != null)
       ? ` · Lăng kính OD ${fmtPrism(rx.prism?.od)} / OS ${fmtPrism(
@@ -1036,7 +1036,7 @@ function rxSummaryBlock(data: MedicalRecordPrintData): string {
         : ''
     }
     ${
-      lens
+      rx && lens
         ? `<p><b>Loại tròng:</b> ${escapeHtml(lens)}${
             trimText(glasses?.lensTypeNote)
               ? ` — ${escapeHtml(trimText(glasses?.lensTypeNote))}`
@@ -1315,12 +1315,9 @@ function renderPrescription(data: PrescriptionPrintData): string {
     <p class="legal">Mang theo đơn này khi tái khám. Dùng thuốc đúng liều, đúng đường dùng; tái khám ngay nếu có dấu hiệu bất thường.</p>`
 }
 
-function glassesTable(rx: FinalRefraction, lensType: LensType): string {
+function glassesTable(rx: FinalRefraction, lensType: LensType | null): string {
   const visibility = lensFieldVisibility(lensType)
-  const showAdd =
-    visibility.add !== 'hidden' ||
-    rx.addOd !== null ||
-    rx.addOs !== null
+  const showAdd = rx.addOd !== null || rx.addOs !== null
   const showPrism = rx.prism?.od != null || rx.prism?.os != null
   const columns: string[] = ['SPH', 'CYL', 'AXIS']
   if (showAdd) columns.push('ADD')
@@ -1372,7 +1369,9 @@ function glassesTable(rx: FinalRefraction, lensType: LensType): string {
 }
 
 function renderGlassesRx(data: GlassesRxPrintData): string {
-  const lens = LENS_TYPE_LABELS[data.lensType] ?? data.lensType
+  const lens = data.lensType
+    ? LENS_TYPE_LABELS[data.lensType] ?? data.lensType
+    : 'Chưa xác định'
   const ucOd = trimText(data.va?.ucOd)
   const ucOs = trimText(data.va?.ucOs)
   const ucLine =

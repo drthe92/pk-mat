@@ -370,4 +370,43 @@ describe('buildSharePayload — payload Portal 0 PII, đủ trường cần', ()
     expect(json).not.toContain('"icdVersion"')
     expect(json).not.toContain('TT06-2026')
   })
+
+  it('doc migrate recordType old, lensType null: finalRx null, giữ oldRx, không lọt field nội bộ', () => {
+    const encounter = {
+      ...encounterFixture(),
+      recordType: 'old',
+      lensType: null,
+      dataQualityFlags: ['va_inferred_from_date'],
+      legacyRawVa: { ucOd: '1980-10-10T00:00:00.000Z' },
+    } as unknown as Encounter
+    const oldRx = {
+      od: { sph: -2, cyl: -0.5, axis: 90 },
+      os: { sph: -1.5, cyl: null, axis: null },
+      addOd: null,
+      addOs: null,
+      pd: 63,
+      pdNear: null,
+    }
+    const payload = buildSharePayload({
+      encounter,
+      oldRx,
+      finalRx: null,
+      lensType: null,
+    })
+
+    expect(payload.encounter.finalRx).toBeNull()
+    expect(payload.encounter.oldRx).toEqual(oldRx)
+    expect(payload.encounter.lensType).toBeNull()
+    const json = JSON.stringify(payload)
+    for (const secret of [
+      'internalDoctorNote',
+      'dataQualityFlags',
+      'legacyRawVa',
+      'GHI CHÚ NỘI BỘ KHÔNG ĐƯỢC LỘ',
+      'va_inferred_from_date',
+      '1980-10-10T00:00:00.000Z',
+    ]) {
+      expect(json).not.toContain(secret)
+    }
+  })
 })

@@ -141,6 +141,55 @@ describe('2 field kiểm toán không lọt ra ngoài', () => {
     expectNoAuditFields(JSON.stringify(payload))
   })
 
+  it('doc migrate recordType old + lensType null: payload giữ oldRx, không lọt 2 field kiểm toán', () => {
+    const encounter = {
+      ...({
+        encounterCode: 'ENC-20261206-MIGRATE',
+        visitDate: '2026-12-06',
+        chiefComplaint: 'Mờ mắt',
+        diagnoses: [],
+        va: null,
+        iop: null,
+        exam: null,
+        treatmentPlan: '',
+        weightKg: null,
+        patientAgeMonths: 240,
+        patientSnapshot: {
+          fullName: 'Nguyễn Văn A',
+          dob: '1980-10-10',
+          phone: '0912345678',
+          gender: 'M',
+          patientCode: 'CV-TEST',
+        },
+        internalDoctorNote: 'GHI CHÚ NỘI BỘ KHÔNG ĐƯỢC LỘ',
+      } as unknown as Encounter),
+      recordType: 'old',
+      lensType: null,
+      ...AUDIT_FIELDS,
+    } as unknown as Encounter
+    const oldRx = {
+      od: { sph: -2, cyl: null, axis: null },
+      os: { sph: -1.5, cyl: null, axis: null },
+      addOd: null,
+      addOs: null,
+      pd: 63,
+      pdNear: null,
+    }
+    const payload = buildSharePayload({
+      encounter,
+      oldRx,
+      finalRx: null,
+      lensType: null,
+    })
+    expect(payload.encounter.finalRx).toBeNull()
+    expect(payload.encounter.oldRx).toEqual(oldRx)
+    expect(payload.encounter.lensType).toBeNull()
+    const json = JSON.stringify(payload)
+    expectNoAuditFields(json)
+    expect(json).not.toContain('internalDoctorNote')
+    expect(json).not.toContain('GHI CHÚ NỘI BỘ KHÔNG ĐƯỢC LỘ')
+  })
+
   it('printEngine (bệnh án) bỏ qua 2 field kiểm toán', () => {
     const html = buildMedicalRecordHtml({
       mode: 'clinic',

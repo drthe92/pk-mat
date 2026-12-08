@@ -157,7 +157,7 @@ function buildPortalSections(
       encounterCode: encounter.encounterCode,
       visitDate: encounter.visitDate,
       finalRx,
-      lensType: encounter.lensType ?? 'SV_Glasses',
+      lensType: encounter.lensType ?? null,
       lensTypeNote: encounter.lensTypeNote ?? '',
       instructions: encounter.instructions ?? '',
       oldRx: encounter.oldRx ?? null,
@@ -449,7 +449,7 @@ function LookupRecord({
               <span className="font-medium">
                 {encounter.lensType
                   ? (LENS_TYPE_LABELS[encounter.lensType] ?? encounter.lensType)
-                  : '—'}
+                  : 'Chưa xác định'}
                 {encounter.lensTypeNote ? ` — ${encounter.lensTypeNote}` : ''}
               </span>
             </p>

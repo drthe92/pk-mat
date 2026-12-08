@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-08 10:57 UTC (refraction-fix-002)
+Cập nhật: 2026-12-08 11:03 UTC (refraction-fix-003)
 
 ## Đã xong
 
@@ -594,6 +594,19 @@ Cập nhật: 2026-12-08 10:57 UTC (refraction-fix-002)
     trả đơn để in (bước 3–4 hoàn thiện nhãn "Chưa xác định" + chặn nút in).
   - Kiểm chứng: lint/typecheck/build pass; unit **236/236** (18 file, +10 test
     repository dùng mock Firestore, không cần Emulator).
+
+- **refraction-fix-003 bước 3/5 (2026-12-08 11:03 UTC):** printEngine + Portal
+  an toàn với `lensType: null` (Q2=2A, Q3=3A).
+  - `GlassesRxPrintData.lensType` → `LensType | null`; đơn kính in "Chưa xác
+    định" thay vì crash `escapeHtml(null)`/tự điền `SV_Glasses`; bệnh án có
+    Final Rx + lensType null cũng in "Loại tròng: Chưa xác định" và giữ
+    `lensTypeNote`; chỉ có oldRx/objective thì không in "Đơn kính cuối" hay
+    "Loại tròng"; cột ADD chỉ hiện khi có `addOd/addOs`.
+  - LookupPage: bỏ fallback `SV_Glasses`, Portal hiển thị "Chưa xác định";
+    finalRx null báo "Lượt khám này không có đơn kính.".
+  - Thêm test null lensType cho print/lookup/data-quality (không lọt
+    internalDoctorNote/dataQualityFlags/legacyRawVa).
+  - Kiểm chứng: lint/typecheck/build pass; unit **243/243** (18 file).
 
 ## Chưa xong
 
