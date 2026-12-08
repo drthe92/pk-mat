@@ -346,4 +346,28 @@ describe('buildSharePayload — payload Portal 0 PII, đủ trường cần', ()
     expect(payload.encounter.finalRx?.vaOd).toBe('10/10')
     expect(payload.encounter.finalRx?.vaOs).toBe('9/10')
   })
+
+  it('strip source/icdVersion khỏi diagnoses của payload Portal', () => {
+    const payload = buildSharePayload({
+      encounter: encounterFixture({
+        diagnoses: [
+          {
+            code: 'H10.0',
+            name: 'Viêm kết mạc nhầy mủ',
+            eye: 'OU',
+            source: 'icd10',
+            icdVersion: 'TT06-2026',
+          },
+        ],
+      }),
+      finalRx: null,
+    })
+    expect(payload.encounter.diagnoses).toEqual([
+      { code: 'H10.0', name: 'Viêm kết mạc nhầy mủ', eye: 'OU' },
+    ])
+    const json = JSON.stringify(payload)
+    expect(json).not.toContain('"source"')
+    expect(json).not.toContain('"icdVersion"')
+    expect(json).not.toContain('TT06-2026')
+  })
 })

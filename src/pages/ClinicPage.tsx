@@ -5,6 +5,20 @@ import { KbdHint } from '../components/KbdHint'
 import { MedicineCatalogDialog } from '../components/MedicineCatalogDialog'
 import { useToast } from '../components/toast-context'
 import {
+  diagnosesForPatch,
+  editDiagnosisCode,
+  editDiagnosisName,
+  selectIcd10Diagnosis,
+} from '../core/diagnoses/diagnosisDraft'
+import {
+  diagnosisWarnings,
+  isIcd10Ready,
+  loadIcd10Index,
+  prefetchIcd10,
+  searchIcd10,
+  type Icd10Suggestion,
+} from '../core/search/icd10Search'
+import {
   medicineOptionLines,
   searchMedicines,
 } from '../core/search/medicineSearch'
@@ -1487,6 +1501,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   const [diagnosisFocusTick, setDiagnosisFocusTick] = useState(0)
   const [rxFocusTick, setRxFocusTick] = useState(0)
 
+  const [icd10Ready, setIcd10Ready] = useState(() => isIcd10Ready())
   const [medicines, setMedicines] = useState<MedicineWithId[]>([])
   const [medicinesError, setMedicinesError] = useState<string | null>(null)
   const [rxRows, setRxRows] = useState<RxRow[]>([])
@@ -1867,6 +1882,20 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
   }, [])
 
   useEffect(() => {
+    // Nạp nền danh mục ICD-10 ngay khi mở lượt khám (chunk riêng).
+    let cancelled = false
+    prefetchIcd10()
+    loadIcd10Index()
+      .then(() => {
+        if (!cancelled) setIcd10Ready(true)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [encounterId])
+
+  useEffect(() => {
     let cancelled = false
     getEncounter(encounterId)
       .then(async (found) => {
@@ -2119,6 +2148,27 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     )
   }
 
+  /** Sửa mã: khác mã đang có → chuyển free-text và bỏ icdVersion. */
+  function handleDiagnosisCodeChange(index: number, value: string) {
+    const current = form?.diagnoses[index]
+    if (!current) return
+    updateDiagnosis(index, editDiagnosisCode(current, value))
+  }
+
+  /** Sửa tên: giữ nguyên code/source/icdVersion nếu chỉ bổ sung tên. */
+  function handleDiagnosisNameChange(index: number, value: string) {
+    const current = form?.diagnoses[index]
+    if (!current) return
+    updateDiagnosis(index, editDiagnosisName(current, value))
+  }
+
+  /** Chọn gợi ý ICD-10: điền code + name + source/icdVersion. */
+  function handleDiagnosisSelect(index: number, suggestion: Icd10Suggestion) {
+    const current = form?.diagnoses[index]
+    if (!current) return
+    updateDiagnosis(index, selectIcd10Diagnosis(current, suggestion))
+  }
+
   function addDiagnosis() {
     markClinicalDirty()
     setForm((current) =>
@@ -2127,7 +2177,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
             ...current,
             diagnoses: [
               ...current.diagnoses,
-              { code: '', name: '', eye: 'OU' },
+              { code: '', name: '', eye: 'OU', source: 'free-text' },
             ],
           }
         : current,
@@ -2213,13 +2263,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       va: current.va,
       iop,
       exam: current.exam,
-      diagnoses: current.diagnoses
-        .filter((item) => item.name.trim() !== '')
-        .map((item) => ({
-          code: item.code.trim(),
-          name: item.name.trim(),
-          eye: item.eye,
-        })),
+      diagnoses: diagnosesForPatch(current.diagnoses),
       treatmentPlan: current.treatmentPlan.trim(),
       internalDoctorNote: current.internalDoctorNote.trim(),
       weightKg:
@@ -4124,54 +4168,111 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
               </p>
             )}
             <ul className="mt-2 space-y-2">
-              {form.diagnoses.map((diagnosis, index) => (
-                <li
-                  key={index}
-                  className="grid gap-2 sm:grid-cols-[6rem_1fr_8rem_auto]"
-                >
-                  <input
-                    aria-label={`Mã chẩn đoán ${index + 1}`}
-                    placeholder="Mã ICD"
-                    value={diagnosis.code}
-                    onChange={(event) =>
-                      updateDiagnosis(index, { code: event.target.value })
-                    }
-                    className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
-                  />
-                  <input
-                    aria-label={`Tên chẩn đoán ${index + 1}`}
-                    placeholder="Tên chẩn đoán"
-                    value={diagnosis.name}
-                    onChange={(event) =>
-                      updateDiagnosis(index, { name: event.target.value })
-                    }
-                    className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
-                  />
-                  <select
-                    aria-label={`Mắt chẩn đoán ${index + 1}`}
-                    value={diagnosis.eye}
-                    onChange={(event) =>
-                      updateDiagnosis(index, {
-                        eye: event.target.value as Eye,
-                      })
-                    }
-                    className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
-                  >
-                    {EYE_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => removeDiagnosis(index)}
-                    className="rounded-lg border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700 transition hover:bg-red-50"
-                  >
-                    Xóa
-                  </button>
-                </li>
-              ))}
+              {form.diagnoses.map((diagnosis, index) => {
+                const warnings = diagnosisWarnings(
+                  diagnosis.code,
+                  patient?.gender,
+                )
+                const missingPrimaryCode =
+                  index === 0 &&
+                  diagnosis.name.trim() !== '' &&
+                  diagnosis.code.trim() === ''
+                return (
+                  <li key={index} className="space-y-1">
+                    <div className="grid gap-2 sm:grid-cols-[6rem_1fr_8rem_auto]">
+                      <input
+                        aria-label={`Mã chẩn đoán ${index + 1}`}
+                        placeholder="Mã ICD"
+                        value={diagnosis.code}
+                        maxLength={10}
+                        onChange={(event) =>
+                          handleDiagnosisCodeChange(
+                            index,
+                            event.target.value,
+                          )
+                        }
+                        className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                      />
+                      <Combobox
+                        ariaLabel={`Tên chẩn đoán ${index + 1}`}
+                        placeholder="Tên bệnh hoặc mã ICD (gõ không dấu)"
+                        value={diagnosis.name}
+                        maxLength={150}
+                        className="min-w-0"
+                        options={
+                          icd10Ready ? searchIcd10(diagnosis.name) : []
+                        }
+                        getOptionId={(suggestion) =>
+                          `dx-${index}-${suggestion.code}`
+                        }
+                        getOptionLabel={(suggestion) =>
+                          `${suggestion.code} · ${suggestion.name}`
+                        }
+                        renderOption={(suggestion) => (
+                          <>
+                            <span className="font-medium">
+                              {suggestion.code} · {suggestion.name}
+                            </span>
+                            <span className="mt-0.5 block text-xs text-slate-500">
+                              {suggestion.blockName} ·{' '}
+                              {suggestion.chapterName}
+                            </span>
+                          </>
+                        )}
+                        onValueChange={(value) =>
+                          handleDiagnosisNameChange(index, value)
+                        }
+                        onSelect={(suggestion) =>
+                          handleDiagnosisSelect(index, suggestion)
+                        }
+                        emptyText={
+                          !icd10Ready
+                            ? 'Đang tải danh mục ICD-10…'
+                            : diagnosis.name.trim().length < 2
+                              ? 'Gõ ít nhất 2 ký tự để tìm ICD-10.'
+                              : 'Không có mã khớp — gõ tự do vẫn lưu được.'
+                        }
+                      />
+                      <select
+                        aria-label={`Mắt chẩn đoán ${index + 1}`}
+                        value={diagnosis.eye}
+                        onChange={(event) =>
+                          updateDiagnosis(index, {
+                            eye: event.target.value as Eye,
+                          })
+                        }
+                        className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                      >
+                        {EYE_OPTIONS.map((option) => (
+                          <option key={option.value} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => removeDiagnosis(index)}
+                        className="rounded-lg border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700 transition hover:bg-red-50"
+                      >
+                        Xóa
+                      </button>
+                    </div>
+                    {(missingPrimaryCode || warnings.length > 0) && (
+                      <ul className="space-y-0.5 pl-1 text-xs text-amber-700">
+                        {missingPrimaryCode && (
+                          <li>
+                            Chẩn đoán chính chưa gắn mã ICD-10 (cảnh báo
+                            mềm, không chặn hoàn tất khám).
+                          </li>
+                        )}
+                        {warnings.map((warning, warningIndex) => (
+                          <li key={warningIndex}>{warning}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </li>
+                )
+              })}
             </ul>
           </div>
 

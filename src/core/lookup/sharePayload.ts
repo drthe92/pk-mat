@@ -140,9 +140,14 @@ export function buildSharePayload(
       encounterCode: encounter.encounterCode,
       visitDate: encounter.visitDate,
       chiefComplaint: input.chiefComplaint ?? encounter.chiefComplaint,
-      diagnoses: (input.diagnoses ?? encounter.diagnoses ?? []).filter(
-        (item) => item.name.trim() !== '',
-      ),
+      // Metadata nội bộ (source/icdVersion) không rò ra Portal.
+      diagnoses: (input.diagnoses ?? encounter.diagnoses ?? [])
+        .filter((item) => item.name.trim() !== '')
+        .map((item) => ({
+          code: item.code,
+          name: item.name,
+          eye: item.eye,
+        })),
       va: input.va ?? encounter.va ?? null,
       iop: input.iop ?? encounter.iop ?? null,
       examSummary: summarizeExam(input.exam ?? encounter.exam),

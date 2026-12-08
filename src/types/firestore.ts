@@ -241,10 +241,16 @@ export interface EncounterExam {
   otherFindings: string
 }
 
+export type DiagnosisSource = 'icd10' | 'free-text'
+
 export interface Diagnosis {
   code: string
   name: string
   eye: Eye
+  /** Nguồn mã: chọn từ danh mục ICD-10 hay bác sĩ gõ tay. */
+  source?: DiagnosisSource
+  /** Phiên bản danh mục (vd "TT06-2026"); chỉ có khi source = 'icd10'. */
+  icdVersion?: string
 }
 
 /** Document `encounters/{encounterId}`. */

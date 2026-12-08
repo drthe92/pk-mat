@@ -983,6 +983,26 @@ describe('clinic-001: tiếp nhận + khám lâm sàng + đơn thuốc', () => {
     )
   })
 
+  it('diagnoses có source/icdVersion vẫn qua Rules (chỉ kiểm tra list)', async () => {
+    await assertSucceeds(
+      setDoc(
+        doc(staffDb(), 'encounters', 'encounter-icd10'),
+        encounterData({
+          status: 'in_progress',
+          diagnoses: [
+            {
+              code: 'H10.0',
+              name: 'Viêm kết mạc nhầy mủ',
+              eye: 'OU',
+              source: 'icd10',
+              icdVersion: 'TT06-2026',
+            },
+          ],
+        }),
+      ),
+    )
+  })
+
   it('VA kiểu số bị chặn', async () => {
     await assertFails(
       setDoc(
