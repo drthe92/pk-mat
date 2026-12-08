@@ -901,7 +901,9 @@ function buildMedicines(
     const unit = cellText(getCell(row, 'Unit', 'Đơn vị', 'DonVi'))
     const rawUsage = getCell(row, 'Default_Usage', 'DefaultUsage', 'Usage')
     const split = splitDefaultUsage(rawUsage)
-    const needsReview = Boolean(split.reason)
+    // Quyết định 7A: parser chỉ tách câu, không bảo đảm liều/tần suất đúng lâm sàng
+    // => mọi thuốc import (đủ 61/61) đều cần rà tay trên app.
+    const needsReview = true
 
     if (!name) {
       exceptions.push({
