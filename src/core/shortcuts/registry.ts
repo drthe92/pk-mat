@@ -471,16 +471,37 @@ export interface ResolveShortcutOptions {
   readonly registry?: readonly ShortcutDefinition[]
 }
 
-/** Bọc matchShortcut với điều kiện phiên: khóa hoặc chưa đăng nhập → null. */
+/**
+ * Scope của cổng công khai (/book, /lookup): vẫn chạy khi chưa đăng nhập.
+ * Mọi scope còn lại (global staff, clinic…) chỉ chạy khi đã đăng nhập.
+ */
+export const PUBLIC_SHORTCUT_SCOPES: readonly ShortcutScope[] = [
+  'book',
+  'lookup',
+]
+
+/**
+ * Bọc matchShortcut với điều kiện phiên:
+ * - khóa màn hình → null;
+ * - chưa đăng nhập → chỉ giữ scope công khai (book/lookup).
+ */
 export function resolveShortcut(
   eventLike: KeyboardEventLike,
   options: ResolveShortcutOptions,
 ): ShortcutDefinition | null {
   if (options.locked) return null
-  if (options.signedIn === false) return null
+
+  const activeScopes =
+    options.signedIn === false
+      ? options.activeScopes.filter((scope) =>
+          PUBLIC_SHORTCUT_SCOPES.includes(scope),
+        )
+      : options.activeScopes
+  if (activeScopes.length === 0) return null
+
   return matchShortcut(
     eventLike,
-    options.activeScopes,
+    activeScopes,
     options.isEditable,
     options.registry,
   )

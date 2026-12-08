@@ -1,5 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { KbdHint } from '../components/KbdHint'
 import { isFirebaseConfigured } from '../core/firebaseClient'
+import { useShortcuts } from '../core/shortcuts'
 import {
   BookingError,
   bookAppointment,
@@ -24,6 +26,8 @@ import type { IsoTime } from '../types/firestore'
 
 const FIELD_CLASS =
   'mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm outline-none transition focus:border-teal-500 focus:ring-2 focus:ring-teal-100 disabled:bg-slate-50 disabled:text-slate-400'
+
+const COMBO_BOOK_SUBMIT = { code: 'Enter', ctrl: true } as const
 
 function formatDateVi(dateIso: string): string {
   const date = new Date(`${dateIso}T12:00:00+07:00`)
@@ -150,6 +154,8 @@ export function BookPage() {
   const [mineLoading, setMineLoading] = useState(true)
   const [mineError, setMineError] = useState<string | null>(null)
   const [cancellingId, setCancellingId] = useState<string | null>(null)
+
+  const formRef = useRef<HTMLFormElement>(null)
 
   const availability =
     slotsState.date === selectedDate ? slotsState.day : null
@@ -368,6 +374,13 @@ export function BookPage() {
   const bookingDisabled =
     !configured || !online || submitting || !selectedSlot || !form.consentGiven
 
+  useShortcuts('book', {
+    'book.submit': () => {
+      if (bookingDisabled) return
+      formRef.current?.requestSubmit()
+    },
+  })
+
   function handleClearList() {
     if (
       typeof window !== 'undefined' &&
@@ -493,7 +506,7 @@ export function BookPage() {
           </div>
         </div>
       ) : (
-        <form onSubmit={handleSubmit} className="space-y-5">
+        <form ref={formRef} onSubmit={handleSubmit} className="space-y-5">
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div className="flex-1">
@@ -768,9 +781,12 @@ export function BookPage() {
           <button
             type="submit"
             disabled={bookingDisabled}
-            className="w-full rounded-xl bg-teal-700 px-4 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500 sm:w-auto sm:px-6"
+            title="Đặt lịch (Ctrl+Enter)"
+            aria-keyshortcuts="Control+Enter"
+            className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500 sm:w-auto sm:px-6"
           >
             {submitting ? 'Đang đặt lịch…' : 'Đặt lịch'}
+            <KbdHint combo={COMBO_BOOK_SUBMIT} />
           </button>
           {!form.consentGiven && (
             <p className="text-xs text-slate-500">

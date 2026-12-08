@@ -13,7 +13,8 @@ import {
   type ShortcutAuthState,
   type ShortcutContextValue,
 } from './context'
-import { isClinicPath, resolveShortcut, scopeForPath } from './registry'
+import { dispatchShortcut } from './dispatch'
+import { isClinicPath, scopeForPath } from './registry'
 import type { ShortcutScope } from './types'
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -31,7 +32,10 @@ interface ShortcutProviderProps {
  * Một listener `keydown` duy nhất cho toàn app.
  * - Handlers nằm trong ref để không stale closure.
  * - Ưu tiên scope: modal > màn hình hiện tại > global.
- * - `locked` hoặc chưa đăng nhập: mọi phím trả null, không preventDefault.
+ * - `locked`: mọi phím trả null. Chưa đăng nhập: chỉ scope công khai
+ *   (book/lookup) hoạt động; global staff chỉ bật trong /clinic* khi đã
+ *   đăng nhập.
+ * - Chỉ `preventDefault` khi có handler thực sự xử lý phím.
  */
 export function ShortcutProvider({ children }: ShortcutProviderProps) {
   const location = useLocation()
@@ -92,31 +96,28 @@ export function ShortcutProvider({ children }: ShortcutProviderProps) {
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       const current = stateRef.current
-      if (current.locked || !current.signedIn) return
+      if (current.locked) return
 
       const activeScopes: ShortcutScope[] = []
       if (current.modalDepth > 0) activeScopes.push('modal')
       if (screenScopeRef.current) activeScopes.push(screenScopeRef.current)
       if (clinicPathRef.current) activeScopes.push('global')
 
-      const definition = resolveShortcut(event, {
+      dispatchShortcut(event, {
         activeScopes,
         isEditable: isEditableElement(event.target),
         locked: current.locked,
         signedIn: current.signedIn,
+        getHandler: (scope, id) => {
+          const registrations = registrationsRef.current.get(scope)
+          if (!registrations) return undefined
+          for (const registration of registrations) {
+            const handler = registration.get(id)
+            if (handler) return handler
+          }
+          return undefined
+        },
       })
-      if (!definition) return
-
-      event.preventDefault()
-
-      const registrations = registrationsRef.current.get(definition.scope)
-      if (!registrations) return
-      for (const registration of registrations) {
-        const handler = registration.get(definition.id)
-        if (!handler) continue
-        handler(event)
-        return
-      }
     }
 
     window.addEventListener('keydown', handleKeyDown)

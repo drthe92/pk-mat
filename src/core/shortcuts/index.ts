@@ -9,6 +9,7 @@ export type {
 } from './types'
 export {
   BLACKLISTED_COMBOS,
+  PUBLIC_SHORTCUT_SCOPES,
   SHORTCUT_REGISTRY,
   eventToCombo,
   formatComboLabel,
@@ -20,6 +21,11 @@ export {
   scopeForPath,
   type ResolveShortcutOptions,
 } from './registry'
+export {
+  dispatchShortcut,
+  type DispatchShortcutOptions,
+  type ShortcutDispatchHandler,
+} from './dispatch'
 export { ShortcutProvider } from './ShortcutContext'
 export {
   useShortcutAuth,

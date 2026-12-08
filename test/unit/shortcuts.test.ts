@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { dispatchShortcut } from '../../src/core/shortcuts/dispatch'
 import {
   BLACKLISTED_COMBOS,
   SHORTCUT_REGISTRY,
@@ -192,6 +193,118 @@ describe('ưu tiên modal > screen > global và khóa phiên', () => {
     expect(
       resolveShortcut(event, { ...options, locked: false, signedIn: true })?.id,
     ).toBe('visit.save')
+  })
+})
+
+describe('cổng công khai — book/lookup khi chưa đăng nhập', () => {
+  it('book/lookup vẫn khớp khi signedIn=false', () => {
+    expect(
+      resolveShortcut(key('Enter', { ctrlKey: true }), {
+        activeScopes: ['book'],
+        isEditable: true,
+        signedIn: false,
+      })?.id,
+    ).toBe('book.submit')
+    expect(
+      resolveShortcut(key('KeyP', { ctrlKey: true }), {
+        activeScopes: ['lookup'],
+        isEditable: true,
+        signedIn: false,
+      })?.id,
+    ).toBe('lookup.print')
+  })
+
+  it('global staff vẫn tắt khi chưa đăng nhập, bật khi đã đăng nhập', () => {
+    const home = key('Digit0', { altKey: true })
+    const lock = key('KeyL', { altKey: true })
+
+    expect(
+      resolveShortcut(home, {
+        activeScopes: ['global'],
+        isEditable: false,
+        signedIn: false,
+      }),
+    ).toBeNull()
+    expect(
+      resolveShortcut(lock, {
+        activeScopes: ['global'],
+        isEditable: false,
+        signedIn: false,
+      }),
+    ).toBeNull()
+    expect(
+      resolveShortcut(home, {
+        activeScopes: ['global'],
+        isEditable: false,
+        signedIn: true,
+      })?.id,
+    ).toBe('global.home')
+  })
+})
+
+describe('dispatchShortcut — chỉ preventDefault khi có handler active', () => {
+  function fakeEvent(
+    code: string,
+    overrides: Omit<Partial<KeyboardEventLike>, 'code'> = {},
+  ) {
+    let prevented = false
+    const event = {
+      ...key(code, overrides),
+      preventDefault: () => {
+        prevented = true
+      },
+    } as unknown as KeyboardEvent
+    return { event, wasPrevented: () => prevented }
+  }
+
+  it('không có handler → false và không preventDefault', () => {
+    const { event, wasPrevented } = fakeEvent('KeyS', { ctrlKey: true })
+
+    expect(
+      dispatchShortcut(event, {
+        activeScopes: ['reception'],
+        isEditable: false,
+        signedIn: true,
+        getHandler: () => undefined,
+      }),
+    ).toBe(false)
+    expect(wasPrevented()).toBe(false)
+  })
+
+  it('phím không khớp scope → false và không preventDefault', () => {
+    const { event, wasPrevented } = fakeEvent('KeyR')
+
+    expect(
+      dispatchShortcut(event, {
+        activeScopes: ['reception'],
+        isEditable: false,
+        signedIn: true,
+        getHandler: () => () => {},
+      }),
+    ).toBe(false)
+    expect(wasPrevented()).toBe(false)
+  })
+
+  it('có handler → preventDefault và gọi đúng handler', () => {
+    const { event, wasPrevented } = fakeEvent('KeyS', { ctrlKey: true })
+    let calls = 0
+
+    expect(
+      dispatchShortcut(event, {
+        activeScopes: ['reception'],
+        isEditable: false,
+        signedIn: true,
+        getHandler: (scope, id) => {
+          expect(scope).toBe('reception')
+          expect(id).toBe('reception.submit')
+          return () => {
+            calls += 1
+          }
+        },
+      }),
+    ).toBe(true)
+    expect(wasPrevented()).toBe(true)
+    expect(calls).toBe(1)
   })
 })
 

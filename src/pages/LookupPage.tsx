@@ -1,5 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router'
+import { KbdHint } from '../components/KbdHint'
+import { useShortcuts } from '../core/shortcuts'
 import {
   getClinicInfo,
   getShareToken,
@@ -29,6 +31,7 @@ import type {
 } from '../types/firestore'
 
 const HOTLINE = '0973792103'
+const COMBO_LOOKUP_PRINT = { code: 'KeyP', ctrl: true } as const
 
 function formatIsoDate(value: string | null | undefined): string {
   if (!value) return '—'
@@ -327,9 +330,12 @@ function LookupRecord({
             type="button"
             onClick={onPrint}
             disabled={!online || printing}
-            className="rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300"
+            title="In / Lưu PDF (Ctrl+P)"
+            aria-keyshortcuts="Control+P"
+            className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300"
           >
             {printing ? 'Đang chuẩn bị…' : 'In / Lưu PDF'}
+            <KbdHint combo={COMBO_LOOKUP_PRINT} />
           </button>
         </div>
       </div>
@@ -668,6 +674,13 @@ export function LookupPage() {
       setPrinting(false)
     }
   }
+
+  useShortcuts('lookup', {
+    'lookup.print': () => {
+      if (!active || printing) return
+      void handlePrint()
+    },
+  })
 
   return (
     <section className="space-y-5">
