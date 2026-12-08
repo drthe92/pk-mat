@@ -548,6 +548,21 @@ Cập nhật: 2026-12-08 05:35 UTC (migrate-003)
     **144/144 pass**. Rules test **chưa chạy được trên máy này vì thiếu Java,
     chờ CI kiểm chứng**.
 
+- **migrate-004b (2026-12-08, commit `f7e8705`):** fix decode CSV codepage
+  **65001** (UTF-8) — hết mojibake tiếng Việt, **0 marker mojibake**.
+  - Dry-run fingerprint **7395ffa0da4fddc1**; counts 8 patients / 10 encounters /
+    7 refractions / 8 appointments / 61 medicines / 2 prescription groups /
+    slot_counters 0.
+  - Exceptions **29** (không 36: 7 ca `unknown_gender` biến mất vì "Nữ" parse
+    đúng thành F); NEEDS_REVIEW **25/61**.
+
+- **migrate-004 (2026-12-08, commit `fde634a`):** ép `needsReview=true` cho đủ
+  61 thuốc (quyết định 7A của user).
+  - Dry-run `TZ=Asia/Ho_Chi_Minh` → fingerprint **010e59e66d28400e** (khác
+    7395ffa0da4fddc1 — đổi là đúng vì thêm field); NEEDS_REVIEW **61/61**,
+    `legacyRawUsage` đủ **61/61**.
+  - Counts và exceptions 29 giữ nguyên; CI #32 **Status Success** (54s).
+
 ## Chưa xong
 
 - Dell5468 không có Java hệ thống; Rules test chạy được bằng JRE Temurin 21
