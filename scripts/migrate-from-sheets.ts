@@ -355,7 +355,7 @@ function workbookTables(path: string): Map<string, Table> {
 }
 
 function csvTable(path: string): Table {
-  const workbook = XLSX.readFile(path, { cellDates: true })
+  const workbook = XLSX.readFile(path, { cellDates: true, codepage: 65001 })
   const sheetName = workbook.SheetNames[0] ?? 'csv'
   const sheet = workbook.Sheets[sheetName]
   const aoa = XLSX.utils.sheet_to_json<Cell[]>(sheet, {
