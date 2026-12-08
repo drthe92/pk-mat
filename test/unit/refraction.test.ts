@@ -372,3 +372,22 @@ describe('validateRefraction — cả 3 tầng', () => {
     expect(validateRefraction(input)['finalRx.vaOs']).toBeTruthy()
   })
 })
+
+describe("lensType null/'' — Q1=1A bắt buộc chọn khi lưu", () => {
+  it('validateRefraction chặn lensType rỗng hoặc null', () => {
+    for (const lensType of ['', null] as const) {
+      const input = validInput()
+      input.lensType = lensType
+      expect(
+        validateRefraction(input).lensType,
+        `lensType ${JSON.stringify(lensType)} phải bị chặn`,
+      ).toBeTruthy()
+    }
+  })
+
+  it('lensFieldVisibility(null) không ẩn ADD và PD', () => {
+    const visibility = lensFieldVisibility(null)
+    expect(visibility.add).toBe('optional')
+    expect(visibility.pd).toBe('both')
+  })
+})

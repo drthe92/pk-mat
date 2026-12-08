@@ -410,7 +410,8 @@ export interface Refraction {
   /** Tầng thử kính chủ quan; tùy chọn để tương thích doc migrate cũ. */
   subjective?: SubjectiveRefraction | null
   finalRx: FinalRefraction
-  lensType: LensType
+  /** null ở doc migrate cũ chưa có Lens_Type — không tự suy đoán SV_Glasses. */
+  lensType: LensType | null
   /** Tên dòng tròng cụ thể (Myopia_Control/Other). */
   lensTypeNote?: string
   /** Chỉ dùng cho nhóm kính áp tròng / Ortho-K. */

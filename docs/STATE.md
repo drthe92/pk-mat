@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-08 05:35 UTC (migrate-003)
+Cập nhật: 2026-12-08 10:49 UTC (refraction-fix-001)
 
 ## Đã xong
 
@@ -562,6 +562,19 @@ Cập nhật: 2026-12-08 05:35 UTC (migrate-003)
     7395ffa0da4fddc1 — đổi là đúng vì thêm field); NEEDS_REVIEW **61/61**,
     `legacyRawUsage` đủ **61/61**.
   - Counts và exceptions 29 giữ nguyên; CI #32 **Status Success** (54s).
+
+- **refraction-fix-001 bước 1/5 (2026-12-08 10:49 UTC):** đọc tương thích 7 doc
+  migrate + Canonize-on-write (không sửa/xóa doc `rx_...`, không tự điền
+  `SV_Glasses`).
+  - `Refraction.lensType` → `LensType | null`; `lensFieldVisibility` nhận
+    `null | undefined`; `validateRefraction` bắt buộc loại tròng khi lưu
+    (Q1=1A, kể cả `''`/`null`).
+  - Thêm module thuần `src/core/refraction/merge.ts`: doc id === encounterId
+    thắng tuyệt đối; gộp 3 tầng doc migrate theo `updatedAt`; giữ `lensType`
+    null; nối `instructions`; metadata read-only `isMigratedView`,
+    `sourceDocIds`, `presentLayers`; `groupRefractionsByEncounter`.
+  - Kiểm chứng: lint pass, unit **226/226 pass** (17 file). Typecheck/build còn
+    đúng 1 lỗi `ClinicPage.tsx:2770` (chặn in khi `lensType` null — bước sau).
 
 ## Chưa xong
 

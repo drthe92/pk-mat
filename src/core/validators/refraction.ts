@@ -82,7 +82,7 @@ export interface LensFieldVisibility {
 
 /** Quy tắc ẩn/hiện trường Final Rx theo từng loại tròng (§1.3). */
 export function lensFieldVisibility(
-  lensType: LensType | '',
+  lensType: LensType | '' | null | undefined,
 ): LensFieldVisibility {
   switch (lensType) {
     case 'SV_Glasses':
@@ -337,7 +337,7 @@ export interface RefractionValidationInput {
     vaOs: string
     prism?: PrismDraft | null
   }
-  lensType: LensType | ''
+  lensType: LensType | '' | null
   instructions: string
 }
 
@@ -433,6 +433,11 @@ export function validateRefraction(
   input: RefractionValidationInput,
 ): RefractionErrors {
   const errors: RefractionErrors = {}
+
+  // Q1=1A: bắt buộc chọn loại tròng khi lưu, kể cả doc migrate lensType null.
+  if (!isLensType(input.lensType)) {
+    errors.lensType = 'Bắt buộc chọn loại tròng trước khi lưu.'
+  }
 
   validateEye('od', input.oldRx.od, errors, 'oldRx')
   validateEye('os', input.oldRx.os, errors, 'oldRx')
