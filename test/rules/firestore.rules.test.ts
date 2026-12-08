@@ -1689,3 +1689,100 @@ describe('medicine-catalog-001: quyền + miền giá trị danh mục thuốc',
     }
   })
 })
+
+describe('refraction-fix-005: doc migrate khúc xạ', () => {
+  const eye = { sph: -1, cyl: -0.5, axis: 90 }
+  const oldRx = { od: eye, os: eye, addOd: null, addOs: null, pd: 62 }
+  const finalRx = {
+    od: eye,
+    os: eye,
+    addOd: null,
+    addOs: null,
+    pdFar: 62,
+    pdNear: null,
+    vaOd: '10/10',
+    vaOs: '10/10',
+  }
+
+  /** Doc migrate do script ghi thẳng, không qua Rules: id rx_N, lensType null. */
+  function migratedRx(
+    recordType: 'old' | 'objective' | 'final',
+    overrides: Record<string, unknown> = {},
+  ) {
+    return {
+      encounterId: 'enc-mig',
+      patientId: 'patient-1',
+      visitDate: isoDate(0),
+      recordType,
+      lensType: null,
+      oldRx,
+      objective: recordType === 'objective' ? { od: eye, os: eye } : null,
+      finalRx: recordType === 'final' ? finalRx : null,
+      instructions: '',
+      optometristUid: 'migration',
+      createdAt: Timestamp.now(),
+      updatedAt: Timestamp.now(),
+      updatedBy: 'migration',
+      ...overrides,
+    }
+  }
+
+  it('staff get/list/query được nhiều doc migrate lensType null', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore()
+      await setDoc(doc(db, 'refractions', 'rx_1'), migratedRx('old'))
+      await setDoc(doc(db, 'refractions', 'rx_2'), migratedRx('objective'))
+      await setDoc(doc(db, 'refractions', 'rx_3'), migratedRx('final'))
+    })
+
+    const db = staffDb()
+    await assertSucceeds(getDoc(doc(db, 'refractions', 'rx_1')))
+    await assertSucceeds(getDocs(collection(db, 'refractions')))
+    await assertSucceeds(
+      getDocs(
+        query(
+          collection(db, 'refractions'),
+          where('encounterId', '==', 'enc-mig'),
+        ),
+      ),
+    )
+  })
+
+  it('staff update trực tiếp doc migrate = deny (encounterId != docId)', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), 'refractions', 'rx_1'),
+        migratedRx('old'),
+      )
+    })
+
+    await assertFails(
+      updateDoc(doc(staffDb(), 'refractions', 'rx_1'), {
+        instructions: 'sửa tay trên doc migrate',
+        updatedAt: Timestamp.now(),
+      }),
+    )
+  })
+
+  it('staff ghi doc chuẩn lensType SV_Glasses = pass', async () => {
+    await assertSucceeds(
+      setDoc(
+        doc(staffDb(), 'refractions', 'enc-mig'),
+        refractionData({ encounterId: 'enc-mig', lensType: 'SV_Glasses' }),
+      ),
+    )
+  })
+
+  it('lensType null + finalRx có độ kính = deny (Q1=1A)', async () => {
+    await assertFails(
+      setDoc(
+        doc(staffDb(), 'refractions', 'enc-mig'),
+        refractionData({
+          encounterId: 'enc-mig',
+          lensType: null,
+          recordType: 'final',
+        }),
+      ),
+    )
+  })
+})

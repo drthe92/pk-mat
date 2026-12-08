@@ -1,6 +1,6 @@
 # STATE — PK Mắt Cầu Vồng EMR
 
-Cập nhật: 2026-12-08 11:16 UTC (refraction-fix-004)
+Cập nhật: 2026-12-08 11:21 UTC (refraction-fix-005)
 
 ## Đã xong
 
@@ -629,6 +629,15 @@ Cập nhật: 2026-12-08 11:16 UTC (refraction-fix-004)
     "Chưa xác định" khi lensType null.
   - Tách hàm thuần `src/core/refraction/clinicForm.ts` để test form↔record;
     kiểm chứng lint/typecheck/build pass, unit **256/256** (19 file, +13 test).
+
+- **refraction-fix-005 bước 5/5 (2026-12-08 11:21 UTC):** thêm 4 Rules test
+  cho doc migrate khúc xạ (`rx_N`, `lensType: null`, recordType old/objective/
+  final): staff get/list/query theo `encounterId` = pass; update trực tiếp
+  `rx_1` = deny (`encounterId != docId`); setDoc `refractions/{encounterId}`
+  lensType `SV_Glasses` = pass; lensType null + finalRx có độ kính = deny
+  (Q1=1A, giữ nguyên `firestore.rules`). Test chưa chạy local (máy không có
+  Java/Emulator) — **chờ CI xác nhận**; lint/typecheck/unit 256/256/build
+  đã pass local.
 
 ## Chưa xong
 
