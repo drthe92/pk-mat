@@ -484,10 +484,8 @@ function LookupRecord({
         )}
       </Card>
 
-      <Card title="Đơn thuốc">
-        {prescriptionItems.length === 0 ? (
-          <p className="text-slate-500">Lượt khám này không có đơn thuốc.</p>
-        ) : (
+      {prescriptionItems.length > 0 && (
+        <Card title="Đơn thuốc">
           <div className="overflow-x-auto">
             <table className="w-full min-w-[520px] text-sm">
               <thead>
@@ -528,14 +526,14 @@ function LookupRecord({
               </tbody>
             </table>
           </div>
-        )}
-        {encounter.generalAdvice ? (
-          <p className="mt-2 whitespace-pre-wrap">
-            <span className="text-slate-500">Lời dặn: </span>
-            {encounter.generalAdvice}
-          </p>
-        ) : null}
-      </Card>
+          {encounter.generalAdvice ? (
+            <p className="mt-2 whitespace-pre-wrap">
+              <span className="text-slate-500">Lời dặn: </span>
+              {encounter.generalAdvice}
+            </p>
+          ) : null}
+        </Card>
+      )}
 
       <Card title="Lịch sử khám (tối đa 20 lần gần nhất)">
         <HistoryList history={payload.history ?? []} />
@@ -564,6 +562,7 @@ export function LookupPage() {
   const [clinicInfo, setClinicInfo] = useState<ClinicInfo | null>(null)
   const [printing, setPrinting] = useState(false)
   const [printError, setPrintError] = useState<string | null>(null)
+  const [retryCount, setRetryCount] = useState(0)
 
   useEffect(() => {
     let cancelled = false
@@ -616,7 +615,7 @@ export function LookupPage() {
     return () => {
       cancelled = true
     }
-  }, [token, online])
+  }, [token, online, retryCount])
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -766,7 +765,14 @@ export function LookupPage() {
 
           {!loading && !online && !active && (
             <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-6 text-sm text-amber-900">
-              Tra cứu cần kết nối mạng. Vui lòng kết nối lại để xem hồ sơ.
+              <p>Tra cứu cần kết nối mạng. Vui lòng kết nối lại để xem hồ sơ.</p>
+              <button
+                type="button"
+                onClick={() => setRetryCount((count) => count + 1)}
+                className="mt-3 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 transition hover:bg-amber-100"
+              >
+                Thử lại
+              </button>
             </div>
           )}
 
@@ -778,6 +784,15 @@ export function LookupPage() {
                 Vui lòng liên hệ Phòng khám Mắt Cầu Vồng qua hotline/Zalo{' '}
                 <strong>{HOTLINE}</strong> để được cấp link mới.
               </p>
+              {(result.state === 'error' || result.state === 'offline') && (
+                <button
+                  type="button"
+                  onClick={() => setRetryCount((count) => count + 1)}
+                  className="mt-3 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 transition hover:bg-amber-100"
+                >
+                  Thử lại
+                </button>
+              )}
             </div>
           )}
 

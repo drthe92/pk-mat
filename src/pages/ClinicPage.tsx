@@ -1214,6 +1214,16 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
     adminDirty || clinicalDirty || refractionDirty || prescriptionDirty
   const visitModalOpen = historyOpen || completeConfirmOpen
 
+  useEffect(() => {
+    if (!visitDirty) return
+    function handleBeforeUnload(event: BeforeUnloadEvent) {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', handleBeforeUnload)
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload)
+  }, [visitDirty])
+
   function markClinicalDirty() {
     setClinicalDirty(true)
   }
@@ -1595,7 +1605,6 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
               setRefraction((current) =>
                 formFromOldFinalRx(latestRx.finalRx, current),
               )
-              markRefractionDirty()
             }
           }
         }
@@ -2379,6 +2388,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       address: patient?.address ?? null,
       guardian: patient?.guardian ?? null,
       allergies: patient?.allergies ?? '',
+      medicalHistory: patient?.medicalHistory ?? null,
     }
   }
 
@@ -2870,7 +2880,7 @@ function VisitWorkspace({ encounterId }: { encounterId: string }) {
       const history = await listRxHistory(
         encounter.patientId,
         encounter.visitDate,
-        5,
+        20,
       ).catch(() => [])
       const token = await createShareToken(
         encounter.id,

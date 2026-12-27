@@ -262,3 +262,13 @@ Kiểm tra trực tiếp trên **tờ giấy A4 in ra thật**:
    - Dưới mã QR in rõ **`"Link hết hạn sau 30 ngày (đến DD/MM/YYYY)"`** (Ca 1) và **`"Link hết hạn sau 90 ngày (đến DD/MM/YYYY)"`** (Ca 2).
    - Soi bản in từ **Portal mode** (Ca 3): **0 xuất hiện** SĐT, SĐT phụ, địa chỉ, CCCD, toàn bộ khối giám hộ, `internalDoctorNote`, và không vẽ lại QR (chỉ có dòng *"Bản in từ Cổng tra cứu — Link hết hạn sau N ngày (đến DD/MM/YYYY)"*).
    - Thử bấm **Thu hồi** token trong `ClinicPage` → tải lại trang trên điện thoại phải báo chung `"Không mở được link..."` ngay lập tức.
+
+---
+
+## 7. Trạng thái đối chiếu lại 23 hạng mục §0 (Audit 27/12/2026)
+
+- **Đã hoàn tất trong code:** `#1` (Chẩn đoán trên Đơn thuốc), `#2` (tuổi/tháng tuổi trên 3 giấy), `#4` (VA 4 hàng UC/CC/PH/BCVA), `#5` (`contactLensSpec`), `#6` (PD `colspan`, AXIS kèm `°`), `#7` (`lensTypeNote`), `#8` (`generalAdvice` + câu chân đơn), `#9` (chỉ 1 lần `window.print()`), `#10` (bỏ `section { break-inside: avoid }`, thêm `thead { display: table-header-group }`), `#11` (cân nặng `<72m`, in thêm cả Bệnh án), `#12` (Portal ẩn sạch PII, Rules chặn `secondaryPhone` + thêm `email`/`medicalHistory`), `#15` (hẹn tái khám + `encounterCode` trên Đơn kính), `#20` (IOP ẩn khi trống + cảnh báo + hiện `(Hai mắt)`), `#21` (`In trọn bộ` + QR + `.print-doc + .print-doc`, đã dọn CSS `.page-break` thừa ở đợt audit này), `#22` (`getClinicInfo` không nuốt lỗi offline).
+- **Đã chủ động đổi so với bản review cũ:** `#3` — nhãn dưới QR bản in chốt dạng ngắn `"QR hết hạn ngày DD/MM/YYYY"` (`print-fix-005`), còn Portal vẫn hiển thị số ngày hiệu lực.
+- **Đã bổ sung ở đợt audit 27/12/2026:** truyền `patient.medicalHistory` lên `MedicalRecordPrint`, in thêm `ADD` / `PD xa` / `PD gần` cho `oldRxExtraBlock`, dọn CSS `.page-break` thừa, và bổ sung cảnh báo mềm `|SPH| > 15 D` + `prism > 10 Δ` trong `refractionWarnings`.
+- **Còn một phần (đề xuất cho vòng kế tiếp):** `#13` (QR đang `22mm` thay vì `26mm`, tách 2 dòng SĐT/giờ & thêm `pk.matcauvong.com` ở header), `#14` (sửa họ tên/DOB/giới tính/SĐT + đồng bộ `patientSnapshot` và sửa giám hộ trong Khối A), `#17` (in lịch sử trên Bệnh án kể cả khi lượt hiện tại chưa có khúc xạ), `#18` (`lensType='Other'` bắt buộc `lensTypeNote`, validate biên `BC`/`DIA`, xác nhận trước khi lưu thiếu `Objective`, chuẩn hóa `AXIS 0 → 180` ngay trên UI), `#19` (bổ sung `iop.note`), `#23` (đóng gói font `.woff2` tiếng Việt trong `public/fonts/`).
+- **Vượt plan đã có sẵn:** bộ harness in PDF headless `scripts/print-test/`, chế độ `Bản lưu nội bộ` (`examShowEmpty`), và bố cục `.medical-record` co gọn để cả 3 bệnh án mẫu nằm vừa 1 trang A4.

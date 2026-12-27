@@ -13,6 +13,7 @@ import {
   isValidPrismPower,
   isValidSph,
   lensFieldVisibility,
+  refractionWarnings,
   validateRefraction,
   type RefractionValidationInput,
 } from '../../src/core/validators/refraction'
@@ -389,5 +390,22 @@ describe("lensType null/'' — Q1=1A bắt buộc chọn khi lưu", () => {
     const visibility = lensFieldVisibility(null)
     expect(visibility.add).toBe('optional')
     expect(visibility.pd).toBe('both')
+  })
+})
+
+describe('refractionWarnings — cảnh báo mềm cầu cao và lăng kính cao', () => {
+  it('cảnh báo khi |SPH| > 15 D và khi prism > 10 Δ', () => {
+    const input = validInput()
+    input.finalRx.od = eye(-16, 0, null)
+    input.finalRx.os = eye(15.25, 0, null)
+    input.finalRx.prism = {
+      od: { power: 12, base: 'BI' },
+      os: { power: 10, base: 'BO' },
+    }
+    const warnings = refractionWarnings(input)
+    expect(warnings['finalRx.od.sph']).toBeTruthy()
+    expect(warnings['finalRx.os.sph']).toBeTruthy()
+    expect(warnings['finalRx.prism.od.power']).toBeTruthy()
+    expect(warnings['finalRx.prism.os.power']).toBeUndefined()
   })
 })

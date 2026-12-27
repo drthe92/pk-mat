@@ -317,6 +317,7 @@ export interface PrintPatient {
   address?: string | null
   guardian?: Guardian | null
   allergies?: string | null
+  medicalHistory?: string | null
 }
 
 export interface MedicalRecordPrintData {
@@ -551,8 +552,6 @@ const PRINT_STYLE = `
   .medical-record .footer { margin-top: 4px; }
   .medical-record .sign .role, .medical-record .sign .date { font-size: 11.5px; }
   .print-doc + .print-doc { break-before: page; page-break-before: always; }
-  .page-break { break-after: page; page-break-after: always; }
-  .page-break:last-child { break-after: auto; page-break-after: auto; }
   @media print {
     body { background: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     .toolbar, .no-print { display: none !important; }
@@ -927,6 +926,16 @@ function contactLensBlock(spec: ContactLensSpec | null | undefined): string {
 }
 
 function oldRxExtraBlock(oldRx: OldRefraction): string {
+  const metaParts: string[] = []
+  if (oldRx.addOd != null || oldRx.addOs != null) {
+    metaParts.push(
+      `ADD OD ${fmt(oldRx.addOd, true)} / OS ${fmt(oldRx.addOs, true)}`,
+    )
+  }
+  if (oldRx.pd != null) metaParts.push(`PD xa ${fmtPdMm(oldRx.pd)}`)
+  if (oldRx.pdNear != null) metaParts.push(`PD gần ${fmtPdMm(oldRx.pdNear)}`)
+  const metaLine =
+    metaParts.length > 0 ? `<p>${escapeHtml(metaParts.join(' · '))}</p>` : ''
   const vaOd = trimText(oldRx.vaOd)
   const vaOs = trimText(oldRx.vaOs)
   const vaLine =
@@ -945,7 +954,7 @@ function oldRxExtraBlock(oldRx: OldRefraction): string {
   const noteLine = note
     ? `<p class="prewrap"><b>Ghi chú kính cũ:</b> ${escapeHtml(note)}</p>`
     : ''
-  return `${vaLine}${prismLine}${noteLine}`
+  return `${metaLine}${vaLine}${prismLine}${noteLine}`
 }
 
 function rxSummaryBlock(data: MedicalRecordPrintData): string {
@@ -1118,6 +1127,7 @@ function renderMedicalRecord(data: MedicalRecordPrintData): string {
   const treatment = trimText(data.treatmentPlan)
   const hpi = trimText(data.hpi)
   const history = trimText(data.history)
+  const patientMedicalHistory = trimText(data.patient.medicalHistory)
   const followUpNote = trimText(data.followUpNote)
   const ageMonths =
     data.patientAgeMonths ?? ageMonthsAt(data.patient.dob, data.visitDate)
@@ -1150,6 +1160,13 @@ function renderMedicalRecord(data: MedicalRecordPrintData): string {
         trimText(data.chiefComplaint) || '—',
       )}</p>
       ${hpi ? `<p class="prewrap"><b>Bệnh sử:</b> ${escapeHtml(hpi)}</p>` : ''}
+      ${
+        patientMedicalHistory
+          ? `<p class="prewrap"><b>Tiền sử bệnh nền:</b> ${escapeHtml(
+              patientMedicalHistory,
+            )}</p>`
+          : ''
+      }
       ${
         history
           ? `<p class="prewrap"><b>Tiền sử:</b> ${escapeHtml(history)}</p>`

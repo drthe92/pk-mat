@@ -639,28 +639,53 @@ Cập nhật: 2026-12-08 11:21 UTC (refraction-fix-005)
   Java/Emulator) — **chờ CI xác nhận**; lint/typecheck/unit 256/256/build
   đã pass local.
 
+- **audit-plan-sync (2026-12-27, nhánh `audit/plan-sync-and-fixes`):**
+  - Đối chiếu toàn bộ 3 file plan (`plan-neon-gap`, `plan-neon-reconcile`,
+    `plan-neon-review-print`) với mã nguồn thực tế và đồng bộ code vượt plan
+    vào 3 file plan (giữ nguyên `design-neon-2026-12-06.md` làm lịch sử).
+  - Vá Rules (`firestore.rules`): thêm ranh giới từ cho regex tháng trong
+    `isVaValue()` (hết chặn nhầm `"LogMAR 0.1"`) + chặn ngày `DD-MM-YYYY`/
+    `DD.MM.YYYY`; cấm update encounter `cancelled`; giới hạn đơn thuốc ≤ 30
+    dòng; validate `finalRx.prism`; chặn thêm `email`/`medicalHistory` trong
+    `validSharePayload`; cấm bỏ thu hồi / hồi sinh `share_tokens` đã hết hạn.
+  - Vá repository & validator: `booking.ts` gộp `customSlotTimes`/
+    `customSlots` vào `getAvailability`; `clinic.ts` validate
+    `secondaryPhone`/`nationalId` ở `createPatient`, chuyển `createEncounter`
+    + `savePrescription` sang `writeBatch`, chặn sửa/kê đơn lượt `cancelled`
+    và ghi `cancelledAt`; `refraction.ts` thêm cảnh báo mềm `|SPH| > 15 D` và
+    `prism > 10 Δ`.
+  - Vá print & UI/UX: `printEngine` in `patient.medicalHistory` + `ADD`/`PD`
+    trong `oldRxExtraBlock` + dọn CSS `.page-break` thừa; `ClinicPage` sửa
+    `handlePrintRx` `history` `5 → 20`, truyền `medicalHistory`, bỏ tự đánh
+    dấu dirty khi auto-load Old Rx, thêm `beforeunload`; `MedicinesPage` bổ
+    sung banner & khóa offline; `DashboardPage` khóa link Walk-in/Tiếp nhận
+    khi offline; `BookPage` sửa chữ "trong phiên này" & thêm hotline ở "Lịch
+    của tôi"; `LookupPage` ẩn thẻ Đơn thuốc rỗng & thêm nút `Thử lại`;
+    `AuthGuard` chỉ hiện hint `seed:emulator` khi `IS_EMULATOR` & hiện email
+    trên `AppLockOverlay`; gỡ nhãn `Phase 1` ở `AppHeader`/`index.html`; thêm
+    `npm run test:unit` vào `.github/workflows/deploy.yml`.
+  - Kiểm chứng local trên VM (Java 21): `lint` 0 lỗi, `typecheck` 0 lỗi,
+    `test:unit` **257/257** (19 file), `test:rules` **80/80** trên Emulator,
+    `build` pass (1.20s; main chunk 1,156 kB / 341 kB gzip).
+
 ## Chưa xong
 
-- Dell5468 không có Java hệ thống; Rules test chạy được bằng JRE Temurin 21
-  portable ở `/tmp/opencode` (63/63 pass sau lookup-001). Vẫn cần CI xác
-  nhận lại và nên cài Java cố định trên máy.
-- Đã in thử PDF A4 headless trên 3 ca giả (print-test-001), sửa 2 lỗi ngắt
-  trang ở print-fix-003 và co gọn bệnh án ở print-fix-004: 8/9 PDF vừa 1 trang,
-  cả 3 bệnh án 1 trang; chỉ `ca1-don-thuoc` 2 trang (10 dòng thuốc). Còn cần in
-  trên máy in A4 thật để chốt lề/ngắt trang.
-- Portal đọc payload snapshot và in gộp 3 tờ A4 bằng printEngine; chưa có bản
-  in lịch sử tóm tắt (chỉ in lượt đang xem).
-- PWA còn TODO. Migration đã có dry-run migrate-002 (7 doc khúc xạ, ghép lịch
-  theo tên+SĐT) và **lớp ghi thật migrate-003** (`--write`, Admin SDK,
-  ISO→Timestamp). **Chưa chạy `--write` thật** — chờ duyệt báo cáo + chốt Rules
-  doc id refractions.
-- Project `pk-matcauvong-emr` đã tạo nhưng chưa có web app / Firestore DB /
-  billing, nên chưa chạy staging/production.
-
-- **pk-deploy-002c/002d:** `firestore.rules` **đã lên production** (002d, qua
-  Rules API). `firestore.indexes.json` (11 composite index) **đã tạo xong** ở
-  pk-deploy-003 — 11/11 READY lúc 2026-12-07 05:59 UTC. Auth user + claim +
-  `staff_users` + `clinic_config/schedule` đã có thật.
+- Đã in thử PDF A4 headless trên 3 ca giả (print-test-001..004): 8/9 PDF vừa 1
+  trang, cả 3 bệnh án 1 trang; chỉ `ca1-don-thuoc` 2 trang (10 dòng thuốc). Còn
+  cần in trên máy in A4 thật để chốt lề/ngắt trang.
+- Migration đã có dry-run (`migrate-002/004b/004`, fingerprint
+  `010e59e66d28400e`, 61/61 thuốc `needsReview=true`) và lớp ghi thật
+  `migrate-003` (`--write`, Admin SDK). **Chưa chạy `--write` thật** — chờ
+  duyệt báo cáo và xử lý ngoại lệ tay.
+- Chưa có script `scripts/backup-firestore.mjs` + `scripts/cleanup-expired-tokens.mjs`
+  tự động theo plan §8.1.1; chưa có các trang riêng `/#/clinic/patients`,
+  `/#/clinic/schedule`, `/#/clinic/tokens`.
+- **Trạng thái production (đã xác minh qua `gh` 27/12/2026):** 7/7 GitHub
+  Secrets đã nạp (`VITE_FIREBASE_*` + `VITE_PUBLIC_ORIGIN`); CI và Deploy
+  (GitHub Pages) của commit `034edfd` trên `main` đều **success**.
+- **pk-deploy-002c/002d/003:** `firestore.rules` và **11/11** composite index
+  đã lên production `pk-matcauvong-emr` (READY 2026-12-07 05:59 UTC). Auth
+  user + claim + `staff_users` + `clinic_config/schedule` đã có thật.
 
 
 ## Bước tiếp theo

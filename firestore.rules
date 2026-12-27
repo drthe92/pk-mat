@@ -112,13 +112,14 @@ service cloud.firestore {
     }
 
     // Thị lực luôn là string, tối đa 30 ký tự; chỉ chặn chuỗi dạng ngày.
+    // Month check dùng ranh giới từ ([^A-Za-z]) để không chặn nhầm "LogMAR 0.1".
     function isVaValue(value) {
       return value is string && value.size() <= 30
-        && !value.matches('.*[0-9]{4}-[0-9]{2}-[0-9]{2}.*')
-        && !value.matches('.*[0-9]{1,4}/[0-9]{1,2}/[0-9]{1,4}.*')
-        && !value.matches('.*([Jj][Aa][Nn]|[Ff][Ee][Bb]|[Mm][Aa][Rr]|[Aa][Pp][Rr]'
+        && !value.matches('.*[0-9]{4}[-/.][0-9]{1,2}[-/.][0-9]{1,2}.*')
+        && !value.matches('.*[0-9]{1,4}[-/.][0-9]{1,2}[-/.][0-9]{1,4}.*')
+        && !value.matches('.*(^|[^A-Za-z])([Jj][Aa][Nn]|[Ff][Ee][Bb]|[Mm][Aa][Rr]|[Aa][Pp][Rr]'
             + '|[Mm][Aa][Yy]|[Jj][Uu][Nn]|[Jj][Uu][Ll]|[Aa][Uu][Gg]|[Ss][Ee][Pp]'
-            + '|[Oo][Cc][Tt]|[Nn][Oo][Vv]|[Dd][Ee][Cc]).*');
+            + '|[Oo][Cc][Tt]|[Nn][Oo][Vv]|[Dd][Ee][Cc])([^A-Za-z]|$).*');
     }
 
     function validVa(va) {
@@ -201,7 +202,9 @@ service cloud.firestore {
     function validFinalRx(rx) {
       return rx is map
         && validEyeRx(rx.od) && validEyeRx(rx.os)
-        && isVaValue(rx.vaOd) && isVaValue(rx.vaOs);
+        && isVaValue(rx.vaOd) && isVaValue(rx.vaOs)
+        && (!('prism' in rx)
+            || rx.prism == null || validPrismPair(rx.prism));
     }
 
     function validEyeFindings(findings) {
@@ -438,7 +441,11 @@ service cloud.firestore {
 
     match /encounters/{encounterId} {
       allow get, list: if isStaff();
-      allow create, update: if isStaff()
+      allow create: if isStaff()
+        && validEncounter(request.resource.data);
+      // Không mở lại hoặc sửa lượt khám đã hủy (plan-neon-gap §1.4).
+      allow update: if isStaff()
+        && resource.data.status != 'cancelled'
         && validEncounter(request.resource.data);
       allow delete: if false;
     }
@@ -465,6 +472,7 @@ service cloud.firestore {
         && hasRole(['owner', 'doctor'])
         && request.resource.data.encounterId == encounterId
         && request.resource.data.items is list
+        && request.resource.data.items.size() <= 30
         && (get(encounterPath(encounterId)).data.patientAgeMonths >= 72
             || (get(encounterPath(encounterId)).data.weightKg is number
                 && get(encounterPath(encounterId)).data.weightKg > 0
@@ -514,9 +522,11 @@ service cloud.firestore {
         && payload.patient is map
         && !('phone' in payload.patient)
         && !('secondaryPhone' in payload.patient)
+        && !('email' in payload.patient)
         && !('address' in payload.patient)
         && !('nationalId' in payload.patient)
         && !('guardian' in payload.patient)
+        && !('medicalHistory' in payload.patient)
         && payload.encounter is map
         && !('internalDoctorNote' in payload.encounter)
         && !('doctorNote' in payload.encounter)
@@ -542,7 +552,11 @@ service cloud.firestore {
             <= request.time + duration.value(90, 'd')
         && validSharePayload(request.resource.data.payload);
 
+      // Chỉ cho thu hồi hoặc cập nhật/gia hạn token ĐANG CÒN HIỆU LỰC;
+      // cấm bỏ thu hồi (revoked true -> false) và cấm hồi sinh token hết hạn.
       allow update: if isStaff()
+        && resource.data.revoked == false
+        && resource.data.expiresAt > request.time
         && request.resource.data.expiresAt is timestamp
         && request.resource.data.expiresAt
             <= request.time + duration.value(90, 'd')

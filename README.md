@@ -58,12 +58,12 @@ npm run preview      # xem bản build
 Chạy riêng test Rules khi emulator đã bật: `npm run test:rules:run`.
 Unit test ở `test/unit/*.test.ts`; Rules test ở `test/rules/*.test.ts` dùng
 `@firebase/rules-unit-testing`.
-Hiện có **90 unit test** (22 book-001 + 19 clinical + 30 refraction + 7 BCVA +
-12 lookup) và **63 Rules test** (59 cũ + 4 lookup-001: anonymous create deny,
-staff list/query pass, PII address/nationalId/guardian deny,
-internalDoctorNote deny; gồm token anonymous còn hạn/hết hạn/thu hồi, cấm
-list, staff tạo/thu hồi, lensType ngoài enum, axis 181, cấm xóa refraction;
-xem chi tiết lịch sử trong `docs/STATE.md`).
+Hiện có **257 unit test** (19 file) và **80 Rules test** (gồm booking,
+clinic, refraction, BCVA, lookup, danh mục thuốc, doc migrate khúc xạ và
+siết Rules audit-plan-sync: regex `LogMAR`, cấm sửa/mở lại encounter
+`cancelled`, giới hạn đơn thuốc ≤30 dòng, cấm bỏ thu hồi/gia hạn token hết
+hạn, chặn `email`/`medicalHistory` trong share payload, kiểm tra `prism`
+`finalRx`; xem lịch sử trong `docs/STATE.md`).
 CI chạy các bước trên mỗi push `main`: https://github.com/drthe92/pk-mat/actions
 
 ## Module Đặt lịch (`/book`)
