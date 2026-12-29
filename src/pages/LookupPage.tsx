@@ -484,7 +484,7 @@ function LookupRecord({
         )}
       </Card>
 
-      {prescriptionItems.length > 0 && (
+      {(prescriptionItems.length > 0 || encounter.generalAdvice) && (
         <Card title="Đơn thuốc">
           <div className="overflow-x-auto">
             <table className="w-full min-w-[520px] text-sm">

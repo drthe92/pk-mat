@@ -519,7 +519,8 @@ Cập nhật: 2026-12-08 11:21 UTC (refraction-fix-005)
   - Key service account (bản container) đã `rm`; `ls` xác nhận không còn.
 
 - **migrate-003 (2026-12-08 05:35 UTC):** thêm lớp GHI THẬT cho
-  `scripts/migrate-from-sheets.ts` (chưa chạy `--write` thật).
+  `scripts/migrate-from-sheets.ts` (lúc đó chưa chạy `--write`; đã import thật
+  xong ngày 8/12/2026 — xem `## Chưa xong`).
   - **Probe TZ trước khi sửa:** chạy dry-run đúng nguồn đóng băng + `--as-of
     2026-12-06` với `TZ=Asia/Ho_Chi_Minh` → **fingerprint ef2ca0a4bc28bf2e**,
     exceptions 36, VA 27 khôi phục + 5 mơ hồ, appointment ghép 7/1 mơ hồ/0,
@@ -673,10 +674,11 @@ Cập nhật: 2026-12-08 11:21 UTC (refraction-fix-005)
 - Đã in thử PDF A4 headless trên 3 ca giả (print-test-001..004): 8/9 PDF vừa 1
   trang, cả 3 bệnh án 1 trang; chỉ `ca1-don-thuoc` 2 trang (10 dòng thuốc). Còn
   cần in trên máy in A4 thật để chốt lề/ngắt trang.
-- Migration đã có dry-run (`migrate-002/004b/004`, fingerprint
-  `010e59e66d28400e`, 61/61 thuốc `needsReview=true`) và lớp ghi thật
-  `migrate-003` (`--write`, Admin SDK). **Chưa chạy `--write` thật** — chờ
-  duyệt báo cáo và xử lý ngoại lệ tay.
+- Migration: **import thật đã chạy xong ngày 8/12/2026** — 96 bản ghi (8 bệnh
+  nhân, 10 encounter, 7 refraction, 8 appointment, 61 thuốc `NEEDS_REVIEW`,
+  2 đơn thuốc); key service account đã xóa khỏi cả 2 máy. Script vẫn hỗ trợ
+  dry-run (`migrate-002/004b/004`, fingerprint `010e59e66d28400e`, 61/61 thuốc
+  `needsReview=true`) và lớp ghi thật `migrate-003` (`--write`, Admin SDK).
 - Chưa có script `scripts/backup-firestore.mjs` + `scripts/cleanup-expired-tokens.mjs`
   tự động theo plan §8.1.1; chưa có các trang riêng `/#/clinic/patients`,
   `/#/clinic/schedule`, `/#/clinic/tokens`.
@@ -696,10 +698,9 @@ Cập nhật: 2026-12-08 11:21 UTC (refraction-fix-005)
    `.env.local`, tạo 1 tài khoản staff, gán claim `staff: true`.
 3. In thử bệnh án/đơn kính/đơn thuốc ra PDF trên Chrome (Save as PDF) và máy
    in A4 thật để chốt lề/ngắt trang.
-4. Duyệt `migration_dryrun_report.md` + `medicines_mapping_review.csv`, xử lý
-   16 exception (4 lens_type_missing, guardian, hồ sơ trùng, appointment mồ
-   côi/mơ hồ, thuốc trùng mã...), chốt Rules doc id refractions, rồi mới viết
-   lớp ghi thật (convert Timestamp) và import 1 lần.
+4. Rà các ngoại lệ còn lại sau import thật (8/12/2026): 61 thuốc
+   `NEEDS_REVIEW` (rà trực tiếp trên `/#/clinic/medicines`), guardian/trùng hồ
+   sơ, appointment mồ côi/mơ hồ, xác nhận `lensType` cho 7 doc khúc xạ migrate.
 
 ## Ghi chú tài liệu
 
