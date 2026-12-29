@@ -211,6 +211,7 @@ export function slotCounterId(date: IsoDate, slot: IsoTime): string {
 function readOverride(data: DocumentData): {
   isClosed: boolean
   closedSlots: IsoTime[]
+  customSlotTimes: IsoTime[]
   maxPerSlot: number | null
 } {
   const closedSlots = Array.isArray(data.closedSlots)
@@ -218,9 +219,19 @@ function readOverride(data: DocumentData): {
         (slot): slot is IsoTime => typeof slot === 'string' && isSlotTime(slot),
       )
     : []
+  const rawCustomSlotTimes = Array.isArray(data.customSlotTimes)
+    ? (data.customSlotTimes as unknown[]).filter(
+        (slot): slot is IsoTime => typeof slot === 'string' && isSlotTime(slot),
+      )
+    : []
+  const derivedCustomSlotTimes =
+    rawCustomSlotTimes.length > 0
+      ? rawCustomSlotTimes
+      : buildCustomSlotTimes(asDayHours(data.customSlots) ?? [])
   return {
     isClosed: data.isClosed === true,
     closedSlots,
+    customSlotTimes: derivedCustomSlotTimes,
     maxPerSlot:
       typeof data.maxPatientsPerSlot === 'number'
         ? clampMaxPerSlot(data.maxPatientsPerSlot)
@@ -342,10 +353,16 @@ export async function getAvailability(
   const overrideSnap = await getDoc(doc(db, 'schedule_overrides', date))
   const override = overrideSnap.exists()
     ? readOverride(overrideSnap.data())
-    : { isClosed: false, closedSlots: [] as IsoTime[], maxPerSlot: null }
+    : {
+        isClosed: false,
+        closedSlots: [] as IsoTime[],
+        customSlotTimes: [] as IsoTime[],
+        maxPerSlot: null,
+      }
 
   const baseMax = override.maxPerSlot ?? settings.maxPatientsPerSlot
-  const slots = slotsForDate(date, settings.weeklyHours)
+  const baseSlots = slotsForDate(date, settings.weeklyHours)
+  const slots = [...new Set([...baseSlots, ...override.customSlotTimes])].sort()
 
   const counters = await Promise.all(
     slots.map((slot) =>

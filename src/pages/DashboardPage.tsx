@@ -328,10 +328,18 @@ export function DashboardPage() {
         <div className="flex flex-col items-end gap-2">
           <ConnectionBadge online={online} />
           <Link
-            to="/clinic/new"
+            to={online ? '/clinic/new' : '#'}
+            aria-disabled={!online}
+            onClick={(event) => {
+              if (!online) event.preventDefault()
+            }}
             title="Tiếp nhận trực tiếp (Alt+N)"
             aria-keyshortcuts="Alt+N"
-            className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800"
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold text-white shadow-sm transition ${
+              online
+                ? 'bg-teal-700 hover:bg-teal-800'
+                : 'cursor-not-allowed bg-slate-300 text-slate-500'
+            }`}
           >
             + Tiếp nhận trực tiếp (Walk-in)
             <KbdHint combo={COMBO_NEW_VISIT} />
@@ -448,12 +456,26 @@ export function DashboardPage() {
                   {appointment.status === 'booked' && (
                     <>
                       <Link
-                        to={`/clinic/new?appointmentId=${encodeURIComponent(
-                          appointment.id,
-                        )}&phone=${encodeURIComponent(
-                          appointment.guestPhone,
-                        )}&name=${encodeURIComponent(appointment.guestName)}`}
-                        className="rounded-lg border border-teal-300 bg-white px-2.5 py-1 text-xs font-medium text-teal-800 transition hover:bg-teal-50"
+                        to={
+                          online
+                            ? `/clinic/new?appointmentId=${encodeURIComponent(
+                                appointment.id,
+                              )}&phone=${encodeURIComponent(
+                                appointment.guestPhone,
+                              )}&name=${encodeURIComponent(
+                                appointment.guestName,
+                              )}`
+                            : '#'
+                        }
+                        aria-disabled={!online}
+                        onClick={(event) => {
+                          if (!online) event.preventDefault()
+                        }}
+                        className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                          online
+                            ? 'border-teal-300 bg-white text-teal-800 hover:bg-teal-50'
+                            : 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400'
+                        }`}
                       >
                         Tiếp nhận
                       </Link>

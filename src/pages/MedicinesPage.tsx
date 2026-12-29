@@ -130,6 +130,24 @@ export function MedicinesPage() {
   const [formErrors, setFormErrors] = useState<MedicineDraftErrors>({})
   const [formError, setFormError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  const [online, setOnline] = useState(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine,
+  )
+
+  useEffect(() => {
+    function goOnline() {
+      setOnline(true)
+    }
+    function goOffline() {
+      setOnline(false)
+    }
+    window.addEventListener('online', goOnline)
+    window.addEventListener('offline', goOffline)
+    return () => {
+      window.removeEventListener('online', goOnline)
+      window.removeEventListener('offline', goOffline)
+    }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -297,13 +315,27 @@ export function MedicinesPage() {
             <button
               type="button"
               onClick={openCreate}
-              className="rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800"
+              disabled={!online}
+              className="rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
             >
               + Thêm thuốc
             </button>
           )}
         </div>
       </div>
+
+      {!online && (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+        >
+          <p className="font-semibold">Mất kết nối mạng</p>
+          <p className="mt-1">
+            Hệ thống tạm dừng, vui lòng kết nối lại. Các nút thêm/sửa thuốc đang
+            bị khóa.
+          </p>
+        </div>
+      )}
 
       {reviewMedicines.length > 0 && (
         <div className="rounded-xl border border-amber-200 bg-amber-50 p-3">
@@ -320,7 +352,8 @@ export function MedicinesPage() {
               <button
                 type="button"
                 onClick={() => openEdit(reviewMedicines[0])}
-                className="rounded-lg bg-amber-700 px-3 py-1.5 text-sm font-semibold text-white hover:bg-amber-800"
+                disabled={!online}
+                className="rounded-lg bg-amber-700 px-3 py-1.5 text-sm font-semibold text-white hover:bg-amber-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
               >
                 Rà thuốc tiếp theo
               </button>
@@ -441,7 +474,8 @@ export function MedicinesPage() {
                     <button
                       type="button"
                       onClick={() => openEdit(medicine)}
-                      className="rounded-lg border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      disabled={!online}
+                      className="rounded-lg border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       Sửa
                     </button>
@@ -682,7 +716,7 @@ export function MedicinesPage() {
               <button
                 type="button"
                 onClick={() => void save(false)}
-                disabled={saving}
+                disabled={saving || !online}
                 className="rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:bg-slate-300"
               >
                 {saving ? 'Đang lưu…' : 'Lưu'}
@@ -691,7 +725,7 @@ export function MedicinesPage() {
                 <button
                   type="button"
                   onClick={() => void save(true)}
-                  disabled={saving}
+                  disabled={saving || !online}
                   className="rounded-xl border border-teal-300 bg-white px-4 py-2 text-sm font-semibold text-teal-800 hover:bg-teal-50 disabled:opacity-50"
                 >
                   Lưu &amp; sang thuốc tiếp theo

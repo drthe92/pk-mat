@@ -1786,3 +1786,138 @@ describe('refraction-fix-005: doc migrate khúc xạ', () => {
     )
   })
 })
+
+describe('audit-plan-sync: siết Rules & sửa regex LogMAR', () => {
+  it('VA "LogMAR 0.1" pass; ngày DD-MM-YYYY, DD.MM.YYYY và tháng tiếng Anh bị chặn', async () => {
+    const base = encounterData()
+    await assertSucceeds(
+      setDoc(
+        doc(staffDb(), 'encounters', 'enc-logmar'),
+        encounterData({ va: { ...base.va, bcOd: 'LogMAR 0.1', bcOs: '12/10' } }),
+      ),
+    )
+    for (const bad of ['06-12-2026', '06.12.2026', 'Oct 10 2026', '10 Mar 2026']) {
+      await assertFails(
+        setDoc(
+          doc(staffDb(), 'encounters', `enc-bad-va-${bad.replace(/\W+/g, '')}`),
+          encounterData({ va: { ...base.va, bcOd: bad } }),
+        ),
+      )
+    }
+  })
+
+  it('encounter đã cancelled không được update hoặc mở lại', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), 'encounters', 'enc-cancelled'),
+        encounterData({ status: 'cancelled' }),
+      )
+    })
+    await assertFails(
+      updateDoc(doc(staffDb(), 'encounters', 'enc-cancelled'), {
+        status: 'in_progress',
+        updatedAt: Timestamp.now(),
+      }),
+    )
+  })
+
+  it('đơn thuốc > 30 dòng bị từ chối', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), 'encounters', 'enc-rx31'),
+        encounterData({ patientAgeMonths: 240 }),
+      )
+    })
+    const sample = prescriptionData().items[0]
+    const items = Array.from({ length: 31 }, (_, i) => ({
+      ...sample,
+      lineId: `line-${i}`,
+    }))
+    await assertFails(
+      setDoc(
+        doc(doctorDb(), 'prescriptions', 'enc-rx31'),
+        prescriptionData({ encounterId: 'enc-rx31', items }),
+      ),
+    )
+  })
+
+  it('share_tokens cấm bỏ thu hồi, cấm gia hạn token đã hết hạn, cấm email/medicalHistory', async () => {
+    const revokedToken = 'r'.repeat(43)
+    const expiredToken = 'e'.repeat(43)
+    const piiToken = 'p'.repeat(43)
+    const future = Timestamp.fromMillis(Date.now() + 7 * 24 * 60 * 60 * 1000)
+    const past = Timestamp.fromMillis(Date.now() - 60 * 60 * 1000)
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore()
+      await setDoc(
+        doc(db, 'share_tokens', revokedToken),
+        tokenData({ revoked: true, expiresAt: future }),
+      )
+      await setDoc(
+        doc(db, 'share_tokens', expiredToken),
+        tokenData({ revoked: false, expiresAt: past }),
+      )
+    })
+
+    await assertFails(
+      updateDoc(doc(staffDb(), 'share_tokens', revokedToken), {
+        revoked: false,
+        expiresAt: future,
+      }),
+    )
+    await assertFails(
+      updateDoc(doc(staffDb(), 'share_tokens', expiredToken), {
+        revoked: false,
+        expiresAt: future,
+      }),
+    )
+    const baseToken = tokenData()
+    await assertFails(
+      setDoc(doc(staffDb(), 'share_tokens', piiToken), {
+        ...baseToken,
+        payload: {
+          ...baseToken.payload,
+          patient: { ...baseToken.payload.patient, email: 'a@b.com' },
+        },
+      }),
+    )
+    await assertFails(
+      setDoc(doc(staffDb(), 'share_tokens', 'm'.repeat(43)), {
+        ...baseToken,
+        payload: {
+          ...baseToken.payload,
+          patient: { ...baseToken.payload.patient, medicalHistory: 'Tiểu đường' },
+        },
+      }),
+    )
+  })
+
+  it('refractions finalRx.prism sai miền giá trị bị từ chối', async () => {
+    const base = refractionData({ encounterId: 'enc-prism-bad' })
+    await assertFails(
+      setDoc(
+        doc(staffDb(), 'refractions', 'enc-prism-bad'),
+        refractionData({
+          encounterId: 'enc-prism-bad',
+          finalRx: {
+            ...base.finalRx,
+            prism: { od: { power: 25, base: 'BI' }, os: null },
+          },
+        }),
+      ),
+    )
+    await assertFails(
+      setDoc(
+        doc(staffDb(), 'refractions', 'enc-prism-base'),
+        refractionData({
+          encounterId: 'enc-prism-base',
+          finalRx: {
+            ...base.finalRx,
+            prism: { od: { power: 2, base: 'BX' }, os: null },
+          },
+        }),
+      ),
+    )
+  })
+})
+

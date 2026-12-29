@@ -26,6 +26,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore'
 import { getFirebaseClient } from '../firebaseClient'
 import { clinicDate, normalizePhone } from '../validators/booking'
@@ -315,6 +316,24 @@ export async function createPatient(
   const today = clinicDate()
   const patientRef = doc(collection(db, 'patients'))
 
+  const secondaryPhoneRaw = (input.secondaryPhone ?? '').trim()
+  const secondaryPhone = secondaryPhoneRaw
+    ? normalizePhone(secondaryPhoneRaw)
+    : null
+  if (secondaryPhone && !/^0[0-9]{9}$/.test(secondaryPhone)) {
+    throw new ClinicError(
+      'invalid_input',
+      'SĐT phụ không hợp lệ (10 số, bắt đầu bằng 0).',
+    )
+  }
+  const nationalId = (input.nationalId ?? '').trim()
+  if (nationalId && !/^([0-9]{9}|[0-9]{12})$/.test(nationalId)) {
+    throw new ClinicError(
+      'invalid_input',
+      'CCCD/Định danh phải là 9 hoặc 12 chữ số.',
+    )
+  }
+
   const data = {
     patientCode: `CV-${compactDate(today)}-${randomSuffix(4)}`,
     legacyPatientId: null,
@@ -323,8 +342,8 @@ export async function createPatient(
     dob: draft.dob,
     gender: draft.gender as Gender,
     phone: normalizePhone(draft.phone),
-    secondaryPhone: input.secondaryPhone?.trim() || null,
-    nationalId: input.nationalId?.trim() || null,
+    secondaryPhone,
+    nationalId: nationalId || null,
     address: input.address?.trim() || null,
     guardian: draft.guardian ?? null,
     guardianRequired: isGuardianRequired(draft.dob),
@@ -478,23 +497,21 @@ export async function createEncounter(
   }
 
   try {
-    await setDoc(encounterRef, data)
-  } catch (error) {
-    throw mapFirestoreError(error)
-  }
-
-  if (appointmentId) {
-    try {
-      await updateDoc(doc(db, 'appointments', appointmentId), {
+    if (appointmentId) {
+      const batch = writeBatch(db)
+      batch.set(encounterRef, data)
+      batch.update(doc(db, 'appointments', appointmentId), {
         status: 'checked_in' satisfies AppointmentStatus,
         patientId: input.patient.id,
         encounterId: encounterRef.id,
         updatedAt: serverTimestamp(),
       })
-    } catch (error) {
-      // Lượt khám đã tạo; lỗi liên kết lịch không được làm mất lượt khám.
-      console.warn('[clinic] Không cập nhật được lịch hẹn', error)
+      await batch.commit()
+    } else {
+      await setDoc(encounterRef, data)
     }
+  } catch (error) {
+    throw mapFirestoreError(error)
   }
 
   return {
@@ -595,6 +612,12 @@ export async function saveEncounter(
       throw new ClinicError('not_found', 'Không tìm thấy lượt khám.')
     }
     const current = snapshot.data() as Encounter
+    if (current.status === 'cancelled') {
+      throw new ClinicError(
+        'invalid_input',
+        'Lượt khám đã hủy, không thể sửa hoặc mở lại.',
+      )
+    }
     const serverVersion =
       typeof current.version === 'number' ? current.version : 1
     if (serverVersion !== baseVersion) {
@@ -610,6 +633,9 @@ export async function saveEncounter(
     }
     if (patch.status === 'completed') {
       update.completedAt = serverTimestamp()
+    }
+    if (patch.status === 'cancelled') {
+      update.cancelledAt = serverTimestamp()
     }
 
     await updateDoc(encounterRef, update)
@@ -632,7 +658,8 @@ export async function saveEncounter(
 /* ------------------------------------------------------------------ */
 
 /**
- * Ghi atomic toàn bộ mảng `items` vào 1 doc `prescriptions/{encounterId}`.
+ * Ghi atomic toàn bộ mảng `items` vào 1 doc `prescriptions/{encounterId}` cùng
+ * cờ `hasPrescription` trên `encounters/{encounterId}` qua writeBatch.
  * Chỉ bác sĩ (claim staff:true + role owner|doctor) được ghi.
  */
 export async function savePrescription(
@@ -641,6 +668,9 @@ export async function savePrescription(
   generalAdvice = '',
 ): Promise<void> {
   const user = await requireDoctor()
+  if (items.length > 30) {
+    throw new ClinicError('invalid_input', 'Mỗi đơn thuốc tối đa 30 dòng thuốc.')
+  }
   const { db } = getFirebaseClient()
   const encounterRef = doc(db, 'encounters', encounterId)
   const prescriptionRef = doc(db, 'prescriptions', encounterId)
@@ -651,6 +681,12 @@ export async function savePrescription(
       throw new ClinicError('not_found', 'Không tìm thấy lượt khám để kê đơn.')
     }
     const encounter = encounterSnapshot.data() as Encounter
+    if (encounter.status === 'cancelled') {
+      throw new ClinicError(
+        'invalid_input',
+        'Lượt khám đã hủy, không thể kê hoặc sửa đơn thuốc.',
+      )
+    }
     const weightError = validatePrescriptionWeight(
       encounter.patientSnapshot.dob,
       encounter.weightKg ?? null,
@@ -672,21 +708,22 @@ export async function savePrescription(
       updatedBy: user.uid,
     }
 
+    const batch = writeBatch(db)
     if (existing.exists()) {
-      await updateDoc(prescriptionRef, payload)
+      batch.update(prescriptionRef, payload)
     } else {
-      await setDoc(prescriptionRef, {
+      batch.set(prescriptionRef, {
         ...payload,
         createdAt: serverTimestamp(),
       })
     }
-
-    // Cập nhật cờ hiển thị; không đụng version để saveEncounter không lệch.
-    await updateDoc(encounterRef, {
+    // Cập nhật cờ hiển thị trong cùng batch; không đụng version để saveEncounter không lệch.
+    batch.update(encounterRef, {
       hasPrescription: items.length > 0,
       updatedAt: serverTimestamp(),
       updatedBy: user.uid,
     })
+    await batch.commit()
   } catch (error) {
     if (error instanceof ClinicError) throw error
     throw mapFirestoreError(error)

@@ -27,7 +27,7 @@ export function AppHeader() {
               PHÒNG KHÁM MẮT CẦU VỒNG
             </span>
             <span className="block text-xs text-slate-500">
-              Hồ sơ điện tử · Phase 1
+              Hồ sơ điện tử
             </span>
           </span>
         </Link>

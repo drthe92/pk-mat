@@ -803,7 +803,7 @@ export function BookPage() {
           </h2>
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs text-slate-500">
-              Chỉ lịch đặt trong phiên này
+              Lưu trên thiết bị này
             </span>
             <button
               type="button"
@@ -815,6 +815,15 @@ export function BookPage() {
             </button>
           </div>
         </div>
+
+        <p className="mt-2 text-xs text-slate-500">
+          Nếu mở từ Zalo/Facebook hoặc đổi thiết bị không thấy lịch cũ, liên hệ
+          hotline/Zalo{' '}
+          <a href="tel:0973792103" className="font-semibold text-teal-700 hover:underline">
+            0973792103
+          </a>{' '}
+          để phòng khám hỗ trợ hủy lịch.
+        </p>
 
         {loadingMine && (
           <p className="mt-3 text-sm text-slate-500">Đang tải lịch…</p>
@@ -828,7 +837,7 @@ export function BookPage() {
 
         {!loadingMine && myAppointments.length === 0 && !mineError && (
           <p className="mt-3 text-sm text-slate-500">
-            Chưa có lịch nào trong phiên này.
+            Chưa có lịch nào lưu trên máy này.
           </p>
         )}
 

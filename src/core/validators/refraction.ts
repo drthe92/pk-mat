@@ -267,20 +267,29 @@ export function normalizeRefractionEye(
   return { ...eye, axis: normalizeAxis(eye.cyl, eye.axis) }
 }
 
-/** Cảnh báo mềm (không chặn lưu): trụ dương bất thường với quy ước Việt Nam. */
+/** Cảnh báo mềm (không chặn lưu): trụ dương, cầu rất cao (|SPH| > 15), lăng kính > 10 Δ. */
 export function refractionWarnings(
   input: RefractionValidationInput,
 ): RefractionErrors {
   const warnings: RefractionErrors = {}
   const eyes: Array<['od' | 'os', RefractionEyeValue, string]> = [
-    ['od', input.finalRx.od, 'finalRx.od.cyl'],
-    ['os', input.finalRx.os, 'finalRx.os.cyl'],
+    ['od', input.finalRx.od, 'finalRx.od'],
+    ['os', input.finalRx.os, 'finalRx.os'],
   ]
-  for (const [side, eye, key] of eyes) {
+  for (const [side, eye, base] of eyes) {
+    const label = side === 'od' ? 'OD (mắt phải)' : 'OS (mắt trái)'
     if (eye.cyl !== null && eye.cyl > 0) {
-      warnings[key] = `${
-        side === 'od' ? 'OD (mắt phải)' : 'OS (mắt trái)'
-      }: CYL dương — kiểm tra lại quy ước trụ (thường ghi trụ âm).`
+      warnings[`${base}.cyl`] =
+        `${label}: CYL dương — kiểm tra lại quy ước trụ (thường ghi trụ âm).`
+    }
+    if (eye.sph !== null && Math.abs(eye.sph) > 15) {
+      warnings[`${base}.sph`] =
+        `${label}: SPH độ cao (|SPH| > 15 D) — kiểm tra lại số đo và khoảng cách đỉnh.`
+    }
+    const prismEye = input.finalRx.prism?.[side]
+    if (prismEye && prismEye.power !== null && prismEye.power > PRISM_WARN) {
+      warnings[`finalRx.prism.${side}.power`] =
+        `${label}: lăng kính lớn (> ${PRISM_WARN} Δ) — kiểm tra lại chỉ định.`
     }
   }
   return warnings

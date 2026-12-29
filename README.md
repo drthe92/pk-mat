@@ -58,12 +58,12 @@ npm run preview      # xem bản build
 Chạy riêng test Rules khi emulator đã bật: `npm run test:rules:run`.
 Unit test ở `test/unit/*.test.ts`; Rules test ở `test/rules/*.test.ts` dùng
 `@firebase/rules-unit-testing`.
-Hiện có **90 unit test** (22 book-001 + 19 clinical + 30 refraction + 7 BCVA +
-12 lookup) và **63 Rules test** (59 cũ + 4 lookup-001: anonymous create deny,
-staff list/query pass, PII address/nationalId/guardian deny,
-internalDoctorNote deny; gồm token anonymous còn hạn/hết hạn/thu hồi, cấm
-list, staff tạo/thu hồi, lensType ngoài enum, axis 181, cấm xóa refraction;
-xem chi tiết lịch sử trong `docs/STATE.md`).
+Hiện có **257 unit test** (19 file) và **80 Rules test** (gồm booking,
+clinic, refraction, BCVA, lookup, danh mục thuốc, doc migrate khúc xạ và
+siết Rules audit-plan-sync: regex `LogMAR`, cấm sửa/mở lại encounter
+`cancelled`, giới hạn đơn thuốc ≤30 dòng, cấm bỏ thu hồi/gia hạn token hết
+hạn, chặn `email`/`medicalHistory` trong share payload, kiểm tra `prism`
+`finalRx`; xem lịch sử trong `docs/STATE.md`).
 CI chạy các bước trên mỗi push `main`: https://github.com/drthe92/pk-mat/actions
 
 ## Module Đặt lịch (`/book`)
@@ -230,8 +230,11 @@ CI chạy các bước trên mỗi push `main`: https://github.com/drthe92/pk-ma
 ## Migration từ Sheets (migrate-002 — dry-run)
 
 Script `scripts/migrate-from-sheets.ts` đọc **file export đóng băng** (`.xlsx`
-hoặc thư mục CSV) và map sang schema Firestore. Task này **chỉ dry-run**:
-không kết nối Firestore, không có cờ `--write`, chưa có service account.
+hoặc thư mục CSV) và map sang schema Firestore. Mặc định vẫn là dry-run,
+nhưng đã có cờ `--write` + `--key` (migrate-003). **Import thật đã chạy xong
+ngày 8/12/2026** — 96 bản ghi (8 bệnh nhân, 10 encounter, 7 refraction,
+8 appointment, 61 thuốc `NEEDS_REVIEW`, 2 đơn thuốc); key service account đã
+xóa khỏi cả 2 máy.
 
 ```bash
 # Mặc định đọc /home/thebom/pk-mat-migration/source/ và ghi ra ../out/
@@ -279,7 +282,8 @@ npx tsx scripts/migrate-from-sheets.ts --dry-run \
 - Thuốc chạy **2 pha**: Pha 1 dry-run tách `Default_Usage` và xuất file rà tay;
   Pha 2 chỉ import từ file bác sĩ đã duyệt 100% và từ chối nếu còn thuốc active
   thiếu `unit`/`defaultDosage`/`defaultFrequency`.
-- Import thật chỉ chạy sau khi user duyệt báo cáo dry-run.
+- Import thật đã chạy 1 lần ngày 8/12/2026 (96 bản ghi, key đã xóa khỏi cả
+  2 máy); chạy lại chỉ nên dùng dry-run để đối chiếu.
 
 ## Deploy
 
@@ -343,11 +347,11 @@ migrate giữ cả bản ghi test (không làm trong đợt này).
 
 - In thử PDF thật trên Chrome/máy in A4 để kiểm khổ giấy (môi trường dev hiện
   chưa có trình duyệt đồ họa), PWA.
-- Migration dữ liệu từ Sheets: **dry-run migrate-002 đã có**
-  (`npm run migrate:dry-run`, 7 doc khúc xạ + ghép lịch theo tên/SĐT); chờ
-  user duyệt báo cáo trước khi viết import thật (giữ cả bản ghi test, ca
-  `Examining` → `in_progress`). Rules/app hiện vẫn giả định
-  `refractions/{encounterId}` 1-1 nên cần chốt trước khi ghi thật.
+- Migration dữ liệu từ Sheets: **đã import thật xong ngày 8/12/2026** — 96
+  bản ghi (8 bệnh nhân, 10 encounter, 7 refraction, 8 appointment, 61 thuốc
+  `NEEDS_REVIEW`, 2 đơn thuốc), key service account đã xóa khỏi cả 2 máy; còn
+  rà ngoại lệ tay + 61 thuốc `NEEDS_REVIEW` + xác nhận `lensType` 7 doc khúc
+  xạ migrate.
 - Project Firebase `pk-matcauvong-emr` đã tạo (Spark, chưa có web app /
   Firestore DB / billing) và config thật.
 - App Check, backup cron trên dell5468, deploy production.

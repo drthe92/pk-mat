@@ -464,3 +464,20 @@ Thứ tự nhập từ trên xuống:
 4. **Ca `Examining` dở sáng 6/12 khi migrate:** Giữ trạng thái **`in_progress`** để bác sĩ mở hoàn tất trên hệ mới hay chốt thẳng sang **`completed`**?
    - **USER CHỐT 6/12/2026: giữ `in_progress`** — áp dụng vào task pk-migrate-001, không chốt thẳng sang `completed`.
 AGY_EXIT:0
+
+---
+
+## 9. Cập nhật đồng bộ code vượt plan (Audit 27/12/2026)
+
+Các hạng mục dưới đây **đã được triển khai thực tế vượt hoặc tinh chỉnh so với bản plan ngày 6/12/2026**:
+
+- **Route thực tế (HashRouter):** `/#/`, `/#/book`, `/#/lookup?t=`, `/#/clinic` (đồng thời xử lý login inline qua `AuthGuard`), `/#/clinic/new`, `/#/clinic/:encounterId` (thay `/#/clinic/visit/:encounterId`), `/#/clinic/medicines`. Chưa triển khai các trang riêng `/#/login`, `/#/clinic/patients`, `/#/clinic/schedule`, `/#/clinic/tokens`.
+- **Tra cứu chẩn đoán ICD-10 (TT 06/2026/TT-BYT):** bổ sung dataset `src/data/icd10*.json` (lazy-load 15.844 mã, 51 alias mắt), combobox tìm kiếm nhanh, cảnh báo mềm (`diagnosisWarnings`), metadata `source: 'icd10' | 'free-text'` và `icdVersion` (đã loại khỏi payload Portal).
+- **Hệ thống phím tắt toàn app (`src/core/shortcuts/*`):** hơn 16 phím tắt trong màn Khám (`Ctrl+S`, `Ctrl+Enter`, `Ctrl+P`, `Alt+1..4`, `Alt+U`, `Ctrl+/`, `?`, `Esc`, khóa phím tắt khi mở modal/khóa màn hình).
+- **Tầng khúc xạ thứ 4 (`Subjective`):** bổ sung `subjective` (`od`, `os`, `vaOd`, `vaOs`, `trialNote`) ngoài 3 tầng `oldRx`/`objective`/`finalRx`; mở rộng `OldRefraction` với `vaOd`/`vaOs`/`note`/`prism`/`pdNear`.
+- **Canonize-on-write cho dữ liệu khúc xạ migrate:** đọc tương thích ngược nhiều doc `rx_*` theo `encounterId` qua `src/core/refraction/merge.ts`, chỉ hợp nhất thành doc chuẩn `refractions/{encounterId}` ở lần lưu đầu (giữ nguyên doc migrate gốc).
+- **Danh mục thuốc mở rộng & hàng đợi rà soát:** thêm `defaultEye`, `defaultDurationDays`, `defaultQuantity`, `needsReview`, `legacyRawUsage`, `legacyMedicineId`, `searchKeywords`, hộp thoại `MedicineCatalogDialog`, và hàng đợi rà soát 61 thuốc (theo quyết định 7A).
+- **Phân quyền vai bác sĩ sớm (Phase 2 preview):** `hasRole(['owner', 'doctor'])` và `requireDoctor()` đã áp dụng cho ghi `prescriptions` và `medicines`.
+- **Cổng tra cứu (`share_tokens`):** nâng `history` lên tối đa **20 lần** (thay vì 10), bổ sung ô dán link/mã thủ công khi mở `/#/lookup` không có `?t=`, và ghi thêm trường truy vết `extendedAt`/`extendedBy`/`revokedAt`/`revokedBy`/`ttlDays`/`updatedBy`.
+- **Cổng kiểm tra chất lượng dữ liệu migrate:** thêm `dataQualityFlags`, `legacyRawVa` (bị chặn khỏi `share_tokens.payload` ở Rules) và bộ script render PDF thử headless `scripts/print-test/`.
+- **Kiểm tra định dạng `isValidClinicSlot`:** Rules đã đối chiếu đầy đủ `slotStartAt` theo UTC+7 (`+7h`), thứ trong tuần, `allowedSlotsByWeekday` và `customSlotTimes`; `booking.ts` đã đồng bộ gộp `customSlotTimes` khi trả slot trống trên `/#/book` (vá ở đợt audit 27/12/2026).

@@ -41,6 +41,7 @@ function loginErrorMessage(error: unknown): string {
 
 interface AppLockOverlayProps {
   online: boolean
+  email?: string
   password: string
   error: string | null
   submitting: boolean
@@ -51,6 +52,7 @@ interface AppLockOverlayProps {
 
 function AppLockOverlay({
   online,
+  email,
   password,
   error,
   submitting,
@@ -76,6 +78,11 @@ function AppLockOverlay({
           Dữ liệu bệnh nhân đang được ẩn. Nhập lại mật khẩu để tiếp tục phiên
           làm việc.
         </p>
+        {email ? (
+          <p className="mt-2 truncate rounded-lg bg-slate-50 px-3 py-1.5 font-mono text-xs text-slate-600">
+            {email}
+          </p>
+        ) : null}
 
         {!online && (
           <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
@@ -430,9 +437,14 @@ export function AuthGuard({ children }: AuthGuardProps) {
           </form>
 
           <p className="mt-4 text-xs text-slate-500">
-            Không có Google Sign-In. Tài khoản staff do quản trị tạo; trên
-            Emulator chạy <code className="font-mono">npm run seed:emulator</code>
-            {IS_EMULATOR ? ' (đang bật Emulator)' : ''}.
+            Không có Google Sign-In. Tài khoản staff do quản trị tạo
+            {IS_EMULATOR ? (
+              <>
+                ; trên Emulator chạy{' '}
+                <code className="font-mono">npm run seed:emulator</code>
+              </>
+            ) : null}
+            .
           </p>
         </div>
       </div>
@@ -444,6 +456,7 @@ export function AuthGuard({ children }: AuthGuardProps) {
       {locked && (
         <AppLockOverlay
           online={online}
+          email={getFirebaseClient().auth.currentUser?.email ?? undefined}
           password={unlockPassword}
           error={unlockError}
           submitting={submitting}

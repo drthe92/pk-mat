@@ -308,3 +308,14 @@ Tổng cộng **7 vị trí** cần dọn trong 2 file thiết kế/plan (code [
 2. **Danh sách 9 bộ phận Khám thực thể (`A4`):** Đồng bộ code `clinic-001` về đúng chuẩn `plan-neon-gap` (gộp `Mống mắt & Đồng tử` + có `Vận nhãn & Hốc mắt`), hay giữ theo code `clinic-001` (tách `Mống mắt` / `Đồng tử`, ghi vận nhãn vào `otherFindings`)?
 3. **Mở khóa App Lock Overlay khi đang mất mạng (`B6`):** Nếu app tự khóa sau 30 phút đúng lúc mất internet (không gọi được Firebase Auth), chọn **cho mở khóa offline bằng chính mật khẩu staff (đối chiếu qua PBKDF2 hash lưu cục bộ trên thiết bị)** hay **bắt buộc kết nối mạng/4G mới mở khóa được**?
 4. **Migrate cột ghi chú bác sĩ ở 10 encounter cũ (`A2`):** Dữ liệu ghi chú cũ (nếu có) đổ mặc định vào **`internalDoctorNote`** (an toàn, không tự hiện lên QR Portal) hay **`treatmentPlan`** (hiện trên Bệnh án & Portal)?
+
+---
+
+## 8. Cập nhật đồng bộ code thực tế (Audit 27/12/2026)
+
+- **A1b (VA regex trên Rules):** đã vá `firestore.rules` thêm ranh giới từ `([^A-Za-z])` để `"LogMAR 0.1"` không bị chặn nhầm, đồng thời chặn thêm ngày dạng `DD-MM-YYYY` / `DD.MM.YYYY`.
+- **A3 / B8d (lăng kính, token, `share_tokens`):** đã bổ sung `validPrismPair` cho `finalRx.prism` trong Rules; khóa `share_tokens` `allow update` yêu cầu `resource.data.revoked == false && resource.data.expiresAt > request.time` (chặn bỏ thu hồi / hồi sinh token hết hạn ở server); chặn thêm `email` và `medicalHistory` trong `validSharePayload`; thống nhất `history` 20 lượt ở `handlePrintRx`.
+- **A5b (đơn thuốc):** đã siết `items.size() <= 30` ở cả `savePrescription` và Rules; `savePrescription` ghi `prescriptions/{id}` và `encounters.hasPrescription` nguyên tử qua `writeBatch`; chặn sửa/kê đơn trên lượt khám đã `cancelled`.
+- **A5c (migrate 61 thuốc):** triển khai theo quyết định 7A (`needsReview=true` cho cả 61 thuốc + giữ `legacyRawUsage`, rà trực tiếp trên `/#/clinic/medicines`) thay vì quy trình 2 file CSV tách rời.
+- **Vượt plan:** bổ sung tầng `Subjective` (`trialNote`), `oldRx` mở rộng (`vaOd`/`vaOs`/`note`/`prism`), `merge.ts` canonize-on-write, `bcVaSource` tự đồng bộ BCVA, ICD-10 lookup, phím tắt toàn app, và `QuickShareButton` trên Dashboard.
+- **Chính sách online-only (6/12/2026):** các mục `B6` (mở khóa offline PBKDF2, `pendingWrites`, `clearIndexedDbPersistence`) đã hết hiệu lực. Đã ẩn hướng dẫn `npm run seed:emulator` khỏi màn login production, hiện email trên `AppLockOverlay`, thêm cảnh báo `beforeunload` khi form khám chưa lưu, và bổ sung khóa offline cho `MedicinesPage` / nút điều hướng `DashboardPage`.
